@@ -1,0 +1,850 @@
+From 9c5cc2a340b1d0bd5d8becbf5ae8197dd69992cf Mon Sep 17 00:00:00 2001
+From: doimty <78968666+doimty@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 13:26:51 +0000
+Subject: [PATCH 1/2] feat(kernel): wedge backstop and lock diagnostics for the
+ host (T-ish-wedge)
+
+Field case (Minis, 2026-12-05 20:41): frida-ps exited with its
+frida-main-loop thread in poll(). The exit safety valve leaked the thread;
+it woke a second later, faulted walking its freed group with pids_lock
+held, and jit_crash_handler parked it forever with the lock. No fork, kill
+or host spawn completed for 14 minutes; guest `timeout` could not help
+because kill() also needs pids_lock. T-ish-leaked-thread-poll fixes that
+path; this is the backstop for the next one and the logging that names it.
+
+- util/sync.h: lock() records contended waits (thread, pid, lock, site,
+  since) in a lock-free 128-slot table. Only the contended path pays (a
+  trylock first). Enabled for libish/libish_emu via
+  -DISH_LOCK_WAIT_REGISTRY=1; tools and host TUs keep plain
+  pthread_mutex_lock.
+- kernel/wedge.c:
+  - ish_wedge_release_locks_held_by_self(): for the host crash handler,
+    releases any global kernel lock (pids_lock, inodes_lock, mounts_lock,
+    ttys_lock, futex_lock, peer_lock, unix_abstract_lock, sockrestart_lock,
+    path_cache_lock, pidfd_lock) the crashing guest thread owns before it
+    is parked. No malloc/stdio.
+  - ish_wedge_note_parked_self(): ring of parked threads (pid, comm, last
+    syscall, host signal, fault address).
+  - ish_pids_lock_acquire_timed() / ish_kill_all_guest(): host-side
+    locking and SIGKILL-everyone that give up instead of blocking forever.
+  - ish_wedge_dump(): global lock owners, current lock waiters with call
+    site and owner, parked threads, and every task's last syscall, flags,
+    condvar lock, which of its group/sighand/files/fs/general locks are
+    held by whom, and mem.lock state. Takes no kernel lock; reads through
+    vm_read_overwrite on Darwin so stale task pointers cannot fault.
+- kernel/task.c: pid_slot_task_racy() for the dump.
+- The static locks above are now global so the table can name them.
+
+Test: tests/host/wedge_test.c (host pthreads standing in for guest
+threads): timed acquire gives up while held, kill-all returns -1, the dump
+names the owner and the waiter with its site, the backstop releases exactly
+the held locks and unblocks the waiter, parked ring. ALL PASSED on Linux
+aarch64 (clang 17). All changed kernel files compile there; the full Linux
+host build of this tree already fails in fs/fake.c (Darwin-only stat
+fields), unrelated.
+---
+ fs/path.c               |   2 +-
+ fs/sock.c               |   4 +-
+ fs/sockrestart.c        |   2 +-
+ kernel/futex.c          |   2 +-
+ kernel/pidfd.c          |   2 +-
+ kernel/task.c           |   8 +
+ kernel/task.h           |   1 +
+ kernel/wedge.c          | 399 ++++++++++++++++++++++++++++++++++++++++
+ kernel/wedge.h          |  77 ++++++++
+ meson.build             |   5 +-
+ tests/host/wedge_test.c |  61 ++++++
+ util/sync.c             |  30 +++
+ util/sync.h             |  34 ++++
+ 13 files changed, 620 insertions(+), 7 deletions(-)
+ create mode 100644 kernel/wedge.c
+ create mode 100644 kernel/wedge.h
+ create mode 100644 tests/host/wedge_test.c
+
+diff --git a/fs/path.c b/fs/path.c
+index 1a057a0b..ba89615b 100644
+--- a/fs/path.c
++++ b/fs/path.c
+@@ -51,7 +51,7 @@ struct path_cache_entry {
+ // under a 40-thread storm. The table lives in BSS: nothing is memset per
+ // thread any more, and the 4 MB is shared instead of 525 KB per thread.
+ static struct path_cache_entry path_cache[PATH_CACHE_SIZE];
+-static lock_t path_cache_lock = LOCK_INITIALIZER;
++lock_t path_cache_lock = LOCK_INITIALIZER; // global for kernel/wedge.c [T-ish-wedge]
+ static _Atomic uint64_t path_cache_gen = 1;
+ 
+ // [T-ish-cpu-top] Counters for the host's [CPUTop] line. Misses are split by
+diff --git a/fs/sock.c b/fs/sock.c
+index ae492bf0..ac4b5f62 100644
+--- a/fs/sock.c
++++ b/fs/sock.c
+@@ -324,7 +324,7 @@ static bool fd_is_netlink_stub(struct fd *fd) {
+            fd->socket.domain == AF_NETLINK_;
+ }
+ 
+-static lock_t peer_lock = LOCK_INITIALIZER;
++lock_t peer_lock = LOCK_INITIALIZER; // global for kernel/wedge.c [T-ish-wedge]
+ 
+ // [T-ish-host-fd-double-close] Owns sock_fd from here on: on any failure it is
+ // already closed (f_install() closes the fd it could not install, and with it
+@@ -491,7 +491,7 @@ struct unix_abstract {
+ };
+ #define ABSTRACT_HASH_SIZE 1024
+ static struct list abstract_hash[ABSTRACT_HASH_SIZE];
+-static lock_t unix_abstract_lock = LOCK_INITIALIZER;
++lock_t unix_abstract_lock = LOCK_INITIALIZER; // global for kernel/wedge.c [T-ish-wedge]
+ 
+ static int unix_abstract_get(const char *name, struct fd *bind_fd, uint32_t *socket_id) {
+     uint32_t hash = str_hash(name);
+diff --git a/fs/sockrestart.c b/fs/sockrestart.c
+index dfc64279..eca5e07c 100644
+--- a/fs/sockrestart.c
++++ b/fs/sockrestart.c
+@@ -8,7 +8,7 @@
+ #include "util/list.h"
+ extern const struct fd_ops socket_fdops;
+ 
+-static lock_t sockrestart_lock = LOCK_INITIALIZER;
++lock_t sockrestart_lock = LOCK_INITIALIZER; // global for kernel/wedge.c [T-ish-wedge]
+ static struct list listen_fds = LIST_INITIALIZER(listen_fds);
+ 
+ void sockrestart_begin_listen(struct fd *sock) {
+diff --git a/kernel/futex.c b/kernel/futex.c
+index 75d08251..5e4fe03d 100644
+--- a/kernel/futex.c
++++ b/kernel/futex.c
+@@ -46,7 +46,7 @@ struct futex_wait {
+ 
+ #define FUTEX_HASH_BITS 12
+ #define FUTEX_HASH_SIZE (1 << FUTEX_HASH_BITS)
+-static lock_t futex_lock = LOCK_INITIALIZER;
++lock_t futex_lock = LOCK_INITIALIZER; // global for kernel/wedge.c [T-ish-wedge]
+ static struct list futex_hash[FUTEX_HASH_SIZE];
+ 
+ static void __attribute__((constructor)) init_futex_hash() {
+diff --git a/kernel/pidfd.c b/kernel/pidfd.c
+index 38724f2f..3fa33a69 100644
+--- a/kernel/pidfd.c
++++ b/kernel/pidfd.c
+@@ -15,7 +15,7 @@ static struct fd_ops pidfd_ops;
+ 
+ // Registry of live pidfds so process exit can wake any poller waiting on them.
+ static struct list pidfd_list = LIST_INITIALIZER(pidfd_list);
+-static lock_t pidfd_lock = LOCK_INITIALIZER;
++lock_t pidfd_lock = LOCK_INITIALIZER; // global for kernel/wedge.c [T-ish-wedge]
+ 
+ int_t sys_pidfd_open(pid_t_ pid, uint_t flags) {
+     STRACE("pidfd_open(%d, %#x)", pid, flags);
+diff --git a/kernel/task.c b/kernel/task.c
+index 44311ba6..67aa20c5 100644
+--- a/kernel/task.c
++++ b/kernel/task.c
+@@ -35,6 +35,14 @@ struct task *pid_get_task_zombie(dword_t id) {
+     return task;
+ }
+ 
++// [T-ish-wedge] Lock-free, racy read of a pid slot, for the host's wedge
++// diagnostics only (kernel/wedge.c reads the task through fault-safe copies).
++struct task *pid_slot_task_racy(dword_t id) {
++    if (id > MAX_PID)
++        return NULL;
++    return pids[id].task;
++}
++
+ struct task *pid_get_task(dword_t id) {
+     struct task *task = pid_get_task_zombie(id);
+     if (task != NULL && task->zombie)
+diff --git a/kernel/task.h b/kernel/task.h
+index 12f4b07f..15c2376d 100644
+--- a/kernel/task.h
++++ b/kernel/task.h
+@@ -275,6 +275,7 @@ extern lock_t pids_lock;
+ struct pid *pid_get(dword_t pid);
+ struct task *pid_get_task(dword_t pid);
+ struct task *pid_get_task_zombie(dword_t id); // don't return null if the task exists as a zombie
++struct task *pid_slot_task_racy(dword_t id); // [T-ish-wedge] no lock, may be stale: diagnostics only
+ 
+ #define MAX_PID (1 << 15) // oughta be enough
+ 
+diff --git a/kernel/wedge.c b/kernel/wedge.c
+new file mode 100644
+index 00000000..5087b91e
+--- /dev/null
++++ b/kernel/wedge.c
+@@ -0,0 +1,399 @@
++// [T-ish-wedge] See kernel/wedge.h.
++#define _GNU_SOURCE
++#include <pthread.h>
++#include <signal.h>
++#include <stdarg.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++#ifdef __APPLE__
++#include <mach/mach.h>
++#endif
++#include "kernel/task.h"
++#include "kernel/signal.h"
++#include "kernel/memory.h"
++#include "kernel/fs.h"
++#include "kernel/wedge.h"
++#include "fs/fd.h"
++#include "fs/inode.h"
++#include "fs/tty.h"
++
++// The kernel's global locks. The statics among them were made global for
++// this table (fs/path.c, fs/sock.c, fs/sockrestart.c, kernel/futex.c,
++// kernel/pidfd.c); nothing else references them.
++extern lock_t futex_lock;
++extern lock_t peer_lock;
++extern lock_t unix_abstract_lock;
++extern lock_t sockrestart_lock;
++extern lock_t path_cache_lock;
++extern lock_t pidfd_lock;
++
++static const struct {
++    const char *name;
++    lock_t *lock;
++} global_locks[] = {
++    {"pids_lock", &pids_lock},
++    {"inodes_lock", &inodes_lock},
++    {"mounts_lock", &mounts_lock},
++    {"ttys_lock", &ttys_lock},
++    {"futex_lock", &futex_lock},
++    {"peer_lock", &peer_lock},
++    {"unix_abstract_lock", &unix_abstract_lock},
++    {"sockrestart_lock", &sockrestart_lock},
++    {"path_cache_lock", &path_cache_lock},
++    {"pidfd_lock", &pidfd_lock},
++};
++#define N_GLOBAL_LOCKS ((int) (sizeof(global_locks) / sizeof(global_locks[0])))
++
++int ish_wedge_global_lock_count(void) { return N_GLOBAL_LOCKS; }
++const char *ish_wedge_global_lock_name(int i) {
++    return i >= 0 && i < N_GLOBAL_LOCKS ? global_locks[i].name : NULL;
++}
++lock_t *ish_wedge_global_lock(int i) {
++    return i >= 0 && i < N_GLOBAL_LOCKS ? global_locks[i].lock : NULL;
++}
++
++static uint64_t now_ns(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
++}
++
++// Copy memory that may already be freed or unmapped without faulting the
++// calling (host) thread. A fault in a non-guest thread would take the app
++// down, and the whole point of the dump is that kernel state is suspect.
++static bool safe_read(const void *src, void *dst, size_t n) {
++    if (src == NULL)
++        return false;
++#ifdef __APPLE__
++    vm_size_t got = 0;
++    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t) src, (vm_size_t) n,
++                                         (vm_address_t) dst, &got);
++    return kr == KERN_SUCCESS && got == n;
++#else
++    memcpy(dst, src, n);
++    return true;
++#endif
++}
++
++#define SAFE_FIELD(ptr, type, field, out) \
++    safe_read((const char *) (ptr) + offsetof(type, field), &(out), sizeof(out))
++
++// --- crash-handler backstop ---------------------------------------------------
++
++static void append_name(char *buf, size_t cap, size_t *pos, const char *s) {
++    if (buf == NULL || cap == 0)
++        return;
++    if (*pos > 0 && *pos + 1 < cap)
++        buf[(*pos)++] = ',';
++    while (*s && *pos + 1 < cap)
++        buf[(*pos)++] = *s++;
++    buf[*pos] = '\0';
++}
++
++int ish_wedge_release_locks_held_by_self(char *names, size_t cap) {
++    pthread_t self = pthread_self();
++    size_t pos = 0;
++    if (names && cap)
++        names[0] = '\0';
++    int released = 0;
++    for (int i = 0; i < N_GLOBAL_LOCKS; i++) {
++        lock_t *l = global_locks[i].lock;
++        if (l->owner != self)
++            continue;
++        l->owner = zero_init(pthread_t);
++        pthread_mutex_unlock(&l->m);
++        append_name(names, cap, &pos, global_locks[i].name);
++        released++;
++    }
++    return released;
++}
++
++#define PARKED_SLOTS 8
++static struct parked_rec {
++    int pid, tgid;
++    unsigned sys;
++    int host_signal;
++    int released;
++    uint64_t fault_addr;
++    uint64_t when_ns;
++    char comm[16];
++} parked[PARKED_SLOTS];
++static _Atomic int parked_total;
++
++void ish_wedge_note_parked_self(int host_signal, uint64_t fault_addr, int released_locks) {
++    int n = atomic_fetch_add(&parked_total, 1);
++    struct parked_rec *r = &parked[n % PARKED_SLOTS];
++    memset(r, 0, sizeof(*r));
++    r->host_signal = host_signal;
++    r->fault_addr = fault_addr;
++    r->released = released_locks;
++    r->when_ns = now_ns();
++    struct task *t = current;
++    if (t != NULL) {
++        // `current` may already be zeroed or freed (that is often why it
++        // crashed): read it like any other suspect memory.
++        SAFE_FIELD(t, struct task, pid, r->pid);
++        SAFE_FIELD(t, struct task, tgid, r->tgid);
++        SAFE_FIELD(t, struct task, syscall_restart_num, r->sys);
++        SAFE_FIELD(t, struct task, comm, r->comm);
++        r->comm[15] = '\0';
++    }
++}
++
++int ish_wedge_parked_count(void) {
++    return atomic_load(&parked_total);
++}
++
++// --- bounded host-side locking and kill ----------------------------------------
++
++bool ish_pids_lock_acquire_timed(int timeout_ms) {
++    uint64_t deadline = now_ns() + (uint64_t) (timeout_ms < 0 ? 0 : timeout_ms) * 1000000ull;
++    for (;;) {
++        if (pthread_mutex_trylock(&pids_lock.m) == 0) {
++            pids_lock.owner = pthread_self();
++            return true;
++        }
++        if (now_ns() >= deadline)
++            return false;
++        struct timespec ts = {0, 2 * 1000000L};
++        nanosleep(&ts, NULL);
++    }
++}
++
++uint64_t ish_pids_lock_owner(void) {
++    return (uint64_t) (uintptr_t) pids_lock.owner;
++}
++
++int ish_kill_all_guest(int sig, int lock_timeout_ms) {
++    if (!ish_pids_lock_acquire_timed(lock_timeout_ms))
++        return -1;
++    int n = 0;
++    struct siginfo_ info = SIGINFO_NIL;
++    for (dword_t i = 2; i <= MAX_PID; i++) {
++        struct task *t = pid_get_task(i);
++        if (t == NULL || t->zombie || t->exiting)
++            continue;
++        send_signal(t, sig, info);
++        n++;
++    }
++    unlock(&pids_lock);
++    return n;
++}
++
++// --- dump ----------------------------------------------------------------------
++
++struct out {
++    char *buf;
++    size_t cap, len;
++};
++
++__attribute__((format(printf, 2, 3)))
++static void outf(struct out *o, const char *fmt, ...) {
++    if (o->cap == 0 || o->len + 1 >= o->cap)
++        return;
++    va_list ap;
++    va_start(ap, fmt);
++    int w = vsnprintf(o->buf + o->len, o->cap - o->len, fmt, ap);
++    va_end(ap);
++    if (w > 0)
++        o->len = o->len + (size_t) w >= o->cap ? o->cap - 1 : o->len + (size_t) w;
++}
++
++#define MAX_DUMP_TASKS 512
++struct task_info {
++    pthread_t thread;
++    int pid, tgid;
++    char comm[16];
++};
++// Per-task locks whose address we know, to name what a waiter waits on.
++#define MAX_KNOWN_LOCKS (MAX_DUMP_TASKS * 4)
++struct known_lock {
++    const void *addr;
++    const char *kind;
++    int pid;
++};
++
++static pthread_mutex_t dump_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct task_info tinfo[MAX_DUMP_TASKS];
++static struct known_lock klocks[MAX_KNOWN_LOCKS];
++static struct task tcopy;
++
++static const struct task_info *task_for_thread(int ntasks, pthread_t th) {
++    if (th == zero_init(pthread_t))
++        return NULL;
++    for (int i = 0; i < ntasks; i++)
++        if (tinfo[i].thread == th)
++            return &tinfo[i];
++    return NULL;
++}
++
++static void describe_thread(struct out *o, int ntasks, pthread_t th) {
++    const struct task_info *ti = task_for_thread(ntasks, th);
++    if (ti)
++        outf(o, "pid %d/%d %s", ti->pid, ti->tgid, ti->comm);
++    else
++        outf(o, "host thread %p", (void *) (uintptr_t) th);
++}
++
++static void describe_lock(struct out *o, int nklocks, const void *addr) {
++    for (int i = 0; i < N_GLOBAL_LOCKS; i++)
++        if ((const void *) global_locks[i].lock == addr) {
++            outf(o, "%s", global_locks[i].name);
++            return;
++        }
++    for (int i = 0; i < nklocks; i++)
++        if (klocks[i].addr == addr) {
++            outf(o, "%s of pid %d", klocks[i].kind, klocks[i].pid);
++            return;
++        }
++    outf(o, "lock %p", addr);
++}
++
++static void lock_owner_line(struct out *o, int ntasks, const char *what, pthread_t owner) {
++    outf(o, "  %s held by ", what);
++    describe_thread(o, ntasks, owner);
++    outf(o, "\n");
++}
++
++size_t ish_wedge_dump(char *buf, size_t cap) {
++    struct out o = {buf, cap, 0};
++    if (cap)
++        buf[0] = '\0';
++    pthread_mutex_lock(&dump_mutex);
++    uint64_t now = now_ns();
++
++    // 1. Every task, read without pids_lock.
++    int ntasks = 0, nklocks = 0;
++    struct task *ptrs[MAX_DUMP_TASKS];
++    for (dword_t id = 1; id <= MAX_PID && ntasks < MAX_DUMP_TASKS; id++) {
++        struct task *t = pid_slot_task_racy(id);
++        if (t == NULL || !safe_read(t, &tcopy, sizeof(tcopy)))
++            continue;
++        if (tcopy.pid != (pid_t_) id)
++            continue; // freed / zeroed / recycled under us
++        struct task_info *ti = &tinfo[ntasks];
++        ti->thread = tcopy.thread;
++        ti->pid = tcopy.pid;
++        ti->tgid = tcopy.tgid;
++        memcpy(ti->comm, tcopy.comm, sizeof(ti->comm));
++        ti->comm[15] = '\0';
++        ptrs[ntasks] = t;
++        if (nklocks + 4 <= MAX_KNOWN_LOCKS) {
++            if (tcopy.group)
++                klocks[nklocks++] = (struct known_lock) {(char *) tcopy.group + offsetof(struct tgroup, lock), "group.lock", tcopy.pid};
++            if (tcopy.sighand)
++                klocks[nklocks++] = (struct known_lock) {(char *) tcopy.sighand + offsetof(struct sighand, lock), "sighand.lock", tcopy.pid};
++            if (tcopy.files)
++                klocks[nklocks++] = (struct known_lock) {(char *) tcopy.files + offsetof(struct fdtable, lock), "files.lock", tcopy.pid};
++            klocks[nklocks++] = (struct known_lock) {(char *) t + offsetof(struct task, general_lock), "general_lock", tcopy.pid};
++        }
++        ntasks++;
++    }
++
++    // 2. Global locks.
++    outf(&o, "[wedge] global locks (%d tasks):\n", ntasks);
++    for (int i = 0; i < N_GLOBAL_LOCKS; i++) {
++        pthread_t owner = global_locks[i].lock->owner;
++        if (owner == zero_init(pthread_t))
++            continue;
++        lock_owner_line(&o, ntasks, global_locks[i].name, owner);
++    }
++    if (pids_lock.owner == zero_init(pthread_t))
++        outf(&o, "  pids_lock free\n");
++
++    // 3. Contended waits right now.
++    outf(&o, "[wedge] lock waiters:\n");
++    int nwait = 0;
++    for (int i = 0; i < ISH_LOCK_WAIT_SLOTS; i++) {
++        struct ish_lock_wait *w = &ish_lock_waits[i];
++        void *l = atomic_load(&w->lock);
++        if (l == NULL)
++            continue;
++        nwait++;
++        outf(&o, "  ");
++        describe_thread(&o, ntasks, w->thread);
++        if (task_for_thread(ntasks, w->thread) == NULL && w->pid > 0)
++            outf(&o, " (as pid %d)", w->pid);
++        outf(&o, " waits %.1fs for ", (double) (now - w->since_ns) / 1e9);
++        describe_lock(&o, nklocks, l);
++        outf(&o, " at %s:%d", w->file ? w->file : "?", w->line);
++        pthread_t owner;
++        if (safe_read((char *) l + offsetof(lock_t, owner), &owner, sizeof(owner))) {
++            outf(&o, " (owner: ");
++            if (owner == zero_init(pthread_t))
++                outf(&o, "none");
++            else
++                describe_thread(&o, ntasks, owner);
++            outf(&o, ")");
++        }
++        outf(&o, "\n");
++    }
++    if (nwait == 0)
++        outf(&o, "  none\n");
++
++    // 4. Threads the crash handler parked.
++    int np = atomic_load(&parked_total);
++    if (np > 0) {
++        outf(&o, "[wedge] parked after a guest crash: %d total\n", np);
++        for (int k = 0; k < (np < PARKED_SLOTS ? np : PARKED_SLOTS); k++) {
++            struct parked_rec *r = &parked[k];
++            outf(&o, "  pid %d/%d %s sys=%u hostsig=%d fault=0x%llx released=%d %.0fs ago\n",
++                 r->pid, r->tgid, r->comm, r->sys, r->host_signal,
++                 (unsigned long long) r->fault_addr, r->released,
++                 (double) (now - r->when_ns) / 1e9);
++        }
++    }
++
++    // 5. Per task: last syscall, flags, which of its locks are held and by whom.
++    outf(&o, "[wedge] tasks:\n");
++    for (int i = 0; i < ntasks; i++) {
++        struct task *t = ptrs[i];
++        if (!safe_read(t, &tcopy, sizeof(tcopy)) || tcopy.pid != tinfo[i].pid)
++            continue;
++        outf(&o, "  pid %d/%d %s sys=%u%s%s%s%s", tcopy.pid, tcopy.tgid, tinfo[i].comm,
++             tcopy.syscall_restart_num,
++             tcopy.blocking ? " blocking" : "",
++             tcopy.exiting ? " exiting" : "",
++             tcopy.zombie ? " zombie" : "",
++             atomic_load(&tcopy.exit_started) ? " exit_started" : "");
++        if (tcopy.group == NULL)
++            outf(&o, " group=NULL");
++        if (tcopy.waiting_lock) {
++            outf(&o, " condwait=");
++            describe_lock(&o, nklocks, tcopy.waiting_lock);
++        }
++        struct {
++            const void *base;
++            size_t off;
++            const char *kind;
++        } own[] = {
++            {tcopy.group, offsetof(struct tgroup, lock), "group.lock"},
++            {tcopy.sighand, offsetof(struct sighand, lock), "sighand.lock"},
++            {tcopy.files, offsetof(struct fdtable, lock), "files.lock"},
++            {tcopy.fs, offsetof(struct fs_info, lock), "fs.lock"},
++            {t, offsetof(struct task, general_lock), "general_lock"},
++        };
++        for (size_t k = 0; k < sizeof(own) / sizeof(own[0]); k++) {
++            pthread_t owner;
++            if (own[k].base == NULL ||
++                !safe_read((const char *) own[k].base + own[k].off + offsetof(lock_t, owner), &owner, sizeof(owner)))
++                continue;
++            if (owner == zero_init(pthread_t))
++                continue;
++            outf(&o, " %s:", own[k].kind);
++            describe_thread(&o, ntasks, owner);
++        }
++        if (tcopy.mem) {
++            wrlock_t ml;
++            if (safe_read((const char *) tcopy.mem + offsetof(struct mem, lock), &ml, sizeof(ml)) && ml.val != 0)
++                outf(&o, " mem.lock=%s(%d%s%d)", ml.val < 0 ? "W" : "R", ml.val,
++                     ml.val < 0 ? " by pid " : "", ml.val < 0 ? ml.pid : 0);
++        }
++        outf(&o, "\n");
++    }
++    pthread_mutex_unlock(&dump_mutex);
++    return o.len;
++}
+diff --git a/kernel/wedge.h b/kernel/wedge.h
+new file mode 100644
+index 00000000..c6204aee
+--- /dev/null
++++ b/kernel/wedge.h
+@@ -0,0 +1,77 @@
++#ifndef KERNEL_WEDGE_H
++#define KERNEL_WEDGE_H
++// [T-ish-wedge] Host-facing tools for a kernel that stopped forking.
++//
++// Field case (Minis, 2026-12-05 20:41): `frida-ps` exited while one of its
++// threads (frida-main-loop) sat in poll(). do_exit_group's safety valve leaked
++// that thread; a second later it woke from poll_wait's bounded host wait,
++// walked its freed group with pids_lock held, faulted, and jit_crash_handler
++// parked it forever WITH pids_lock HELD. From then on every fork, every
++// kill(), every host spawn and the terminal's /bin/sh blocked on pids_lock,
++// for 14 minutes, until the app was killed. The guest `timeout 20` could not
++// help: its kill() needs pids_lock too.
++//
++// The poll_wait fix (T-ish-leaked-thread-poll) removes that one path. This
++// file is the backstop for the next one, and the diagnostics that name it:
++//
++//   - ish_wedge_release_locks_held_by_self(): called from the host's crash
++//     handler on a guest thread it is about to park forever. Any of the
++//     kernel's global locks that thread owns is released, so one crashed
++//     thread costs that thread, not the whole kernel.
++//   - ish_wedge_dump(): which task owns or waits on which kernel lock, and
++//     what each task was last doing. Reads without taking any kernel lock
++//     (and with fault-safe reads on Darwin), because it is called exactly
++//     when a lock is stuck.
++//   - ish_pids_lock_acquire_timed() / ish_kill_all_guest(): host-side kill
++//     that gives up instead of blocking forever when pids_lock is not free.
++//
++// Nothing here is on a hot path: the dump and the kill run only when the host
++// watchdog fires or the user asks for "Restart Linux".
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include "util/sync.h"
++
++/// Number of global kernel locks the wedge tools know by name.
++int ish_wedge_global_lock_count(void);
++/// Name and address of global lock `i` (0 <= i < count).
++const char *ish_wedge_global_lock_name(int i);
++lock_t *ish_wedge_global_lock(int i);
++
++/// Release every known global kernel lock whose owner is the calling thread.
++/// For the crash handler on a guest thread it is about to park: such a thread
++/// never unlocks anything again. Writes the released lock names
++/// (comma-separated) into `names` and returns how many were released. Uses no
++/// malloc, no stdio, no other lock.
++///
++/// The data a released lock protected may be mid-update. That is a risk, but a
++/// held global lock is a certainty: no process can ever be created or killed
++/// again. The field crash faulted while only READING (walking a freed
++/// thread list), which is the common shape.
++int ish_wedge_release_locks_held_by_self(char *names, size_t cap);
++
++/// Record that the calling guest thread crashed outside the JIT and is being
++/// parked (pid/tid/comm/last syscall), for later dumps. Async-signal-tolerant.
++void ish_wedge_note_parked_self(int host_signal, uint64_t fault_addr, int released_locks);
++
++/// Total guest threads parked by the crash handler since boot.
++int ish_wedge_parked_count(void);
++
++/// Try to take pids_lock for up to `timeout_ms`. Returns true with the lock
++/// held (caller must unlock(&pids_lock)), false without it.
++bool ish_pids_lock_acquire_timed(int timeout_ms);
++
++/// pthread that currently owns pids_lock, 0 when free (racy snapshot).
++uint64_t ish_pids_lock_owner(void);
++
++/// Send `sig` (guest number, e.g. 9 for SIGKILL) to every live guest task
++/// except init (pid 1). Waits at most `lock_timeout_ms` for pids_lock.
++/// Returns the number of tasks signalled, or -1 if pids_lock stayed taken.
++int ish_kill_all_guest(int sig, int lock_timeout_ms);
++
++/// Human-readable dump of lock owners, lock waiters and every task's state.
++/// Never takes a kernel lock. Returns the length written (NUL-terminated,
++/// truncated to `cap`).
++size_t ish_wedge_dump(char *buf, size_t cap);
++
++#endif
+diff --git a/meson.build b/meson.build
+index c67527e3..a04c9736 100644
+--- a/meson.build
++++ b/meson.build
+@@ -135,7 +135,8 @@ elif guest_arch == 'arm64'
+     endif
+ endif
+ 
+-libish_emu = library('ish_emu', emu_src, include_directories: includes)
++libish_emu = library('ish_emu', emu_src, include_directories: includes,
++    c_args: ['-DISH_LOCK_WAIT_REGISTRY=1'])  # [T-ish-wedge] util/sync.h
+ 
+ # Per-offload verification handlers (dev only, ARM64). Default off: the test
+ # files do NOT compile at all. Each offload type has its own switch + files, so
+@@ -1775,6 +1776,7 @@ if get_option('kernel') == 'ish'
+         'fs/poll.c',
+         'kernel/poll.c',
+         'kernel/epoll.c',
++        'kernel/wedge.c',
+ 
+         'util/timer.c',
+         'util/sync.c',
+@@ -1787,6 +1789,7 @@ if get_option('kernel') == 'ish'
+     ]
+ 
+     libish = library('ish', src,
++        c_args: ['-DISH_LOCK_WAIT_REGISTRY=1'],  # [T-ish-wedge] util/sync.h
+         include_directories: includes)
+     ish = declare_dependency(
+         link_with: [libish, libish_emu, libfakefs],
+diff --git a/tests/host/wedge_test.c b/tests/host/wedge_test.c
+new file mode 100644
+index 00000000..1463def2
+--- /dev/null
++++ b/tests/host/wedge_test.c
+@@ -0,0 +1,61 @@
++// [T-ish-wedge] Host-side unit test for kernel/wedge.c and the util/sync.h
++// lock-wait registry. Not a guest test: it runs the kernel objects directly
++// on the build host with ordinary pthreads standing in for guest threads.
++//
++// Build (from a meson build dir that compiled libish.a.p objects):
++//   P=libish.a.p; cc -O1 -DISH_LOCK_WAIT_REGISTRY=1 -I<ish> -I. -o /tmp/t \
++//     <ish>/tests/host/wedge_test.c $P/util_sync.c.o $P/kernel_wedge.c.o \
++//     $P/kernel_task.c.o $P/kernel_log.c.o $P/fs_inode.c.o $P/fs_mount.c.o \
++//     $P/fs_tty.c.o $P/kernel_futex.c.o $P/fs_sock.c.o $P/fs_sockrestart.c.o \
++//     $P/fs_path.c.o $P/kernel_pidfd.c.o -static \
++//     -Wl,--unresolved-symbols=ignore-all -lpthread && /tmp/t
++// (Linux; the unresolved symbols belong to code this test never calls.)
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <pthread.h>
++#include "kernel/task.h"
++#include "kernel/wedge.h"
++#include "fs/inode.h"
++static int fails;
++#define CHECK(c, m) do { if (!(c)) { printf("FAIL %s\n", m); fails++; } else printf("ok   %s\n", m); } while (0)
++static volatile int crashed_holder_ready;
++static void *holder(void *a) {
++    lock(&pids_lock);      // a guest thread takes pids_lock ...
++    lock(&inodes_lock);
++    crashed_holder_ready = 1;
++    sleep(1);
++    char names[128];
++    // ... and "crashes": the backstop runs on this thread before it parks.
++    int n = ish_wedge_release_locks_held_by_self(names, sizeof names);
++    printf("released %d: %s\n", n, names);
++    CHECK(n == 2 && strstr(names, "pids_lock") && strstr(names, "inodes_lock"), "backstop releases exactly the locks this thread holds");
++    ish_wedge_note_parked_self(11, 0xdead, n);
++    for (;;) pause();
++}
++static void *waiter(void *a) { lock(&pids_lock); unlock(&pids_lock); return NULL; }
++int main(void) {
++    pthread_t h, w;
++    pthread_create(&h, NULL, holder, NULL);
++    while (!crashed_holder_ready) usleep(1000);
++    CHECK(!ish_pids_lock_acquire_timed(100), "timed acquire gives up while pids_lock is held");
++    CHECK(ish_kill_all_guest(9, 50) == -1, "kill-all reports -1 instead of blocking");
++    pthread_create(&w, NULL, waiter, NULL);
++    usleep(200000);
++    static char buf[16384];
++    ish_wedge_dump(buf, sizeof buf);
++    printf("%s", buf);
++    CHECK(strstr(buf, "pids_lock held by host thread") != NULL, "dump names the pids_lock owner");
++    CHECK(strstr(buf, "waits") && strstr(buf, "for pids_lock at") , "dump lists the waiter on pids_lock with its site");
++    pthread_join(w, NULL); // only returns once the backstop released the lock
++    CHECK(1, "waiter got pids_lock after the backstop");
++    CHECK(ish_pids_lock_acquire_timed(100), "timed acquire succeeds once free");
++    unlock(&pids_lock);
++    CHECK(ish_kill_all_guest(9, 50) == 0, "kill-all with no guest tasks signals nothing");
++    ish_wedge_dump(buf, sizeof buf);
++    CHECK(strstr(buf, "pids_lock free") && strstr(buf, "none"), "dump after recovery: lock free, no waiters");
++    CHECK(strstr(buf, "parked after a guest crash: 1") && strstr(buf, "hostsig=11"), "dump lists the parked thread");
++    CHECK(ish_wedge_parked_count() == 1, "parked count");
++    printf(fails ? "FAILED %d\n" : "ALL PASSED\n", fails);
++    return fails != 0;
++}
+diff --git a/util/sync.c b/util/sync.c
+index f4a2e79a..eb147b3f 100644
+--- a/util/sync.c
++++ b/util/sync.c
+@@ -13,6 +13,36 @@ __attribute__((constructor)) static void init_lock_slow_trace(void) {
+ }
+ #endif
+ 
++// [T-ish-wedge] See util/sync.h. Defined here unconditionally so a TU built
++// with the registry links whichever library it ends up in.
++struct ish_lock_wait ish_lock_waits[ISH_LOCK_WAIT_SLOTS];
++
++int ish_lock_wait_begin(void *lock, const char *file, int line) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    for (int i = 0; i < ISH_LOCK_WAIT_SLOTS; i++) {
++        int expected = 0;
++        if (atomic_compare_exchange_strong(&ish_lock_waits[i].busy, &expected, 1)) {
++            struct ish_lock_wait *w = &ish_lock_waits[i];
++            w->thread = pthread_self();
++            w->file = file;
++            w->line = line;
++            w->pid = current ? current->pid : -1;
++            w->since_ns = (unsigned long long) ts.tv_sec * 1000000000ull + (unsigned long long) ts.tv_nsec;
++            atomic_store(&w->lock, lock); // published last: a reader that sees it sees the rest
++            return i;
++        }
++    }
++    return -1; // table full: this wait just goes unreported
++}
++
++void ish_lock_wait_end(int slot) {
++    if (slot < 0)
++        return;
++    atomic_store(&ish_lock_waits[slot].lock, NULL);
++    atomic_store(&ish_lock_waits[slot].busy, 0);
++}
++
+ void cond_init(cond_t *cond) {
+     pthread_condattr_t attr;
+     pthread_condattr_init(&attr);
+diff --git a/util/sync.h b/util/sync.h
+index 6d11329f..43a3f53a 100644
+--- a/util/sync.h
++++ b/util/sync.h
+@@ -62,6 +62,32 @@ static inline void lock_init(lock_t *lock) {
+ #if LOCK_SLOW_TRACE
+ extern int g_lock_slow_trace; // set from ISH_LOCK_TRACE at startup
+ #endif
++
++// [T-ish-wedge] Who is waiting for which lock, for the host's wedge
++// diagnostics (kernel/wedge.c). Only the CONTENDED path pays: lock() first
++// tries pthread_mutex_trylock, and only when that fails does it claim a slot
++// in a small global table (one CAS), block, and release the slot (one store).
++// The table is lock-free on purpose: it is read exactly when some kernel lock
++// is stuck, so reading it must not need one.
++//
++// Compiled in only where util/sync.c is linked (libish, libish_emu: meson
++// passes -DISH_LOCK_WAIT_REGISTRY=1). Standalone tools that include this
++// header without linking sync.c (fakefsify) and the host app's own TUs keep
++// the plain pthread_mutex_lock.
++#define ISH_LOCK_WAIT_SLOTS 128
++struct ish_lock_wait {
++    _Atomic(void *) lock;    // the lock_t waited on; NULL = free slot
++    _Atomic int busy;        // claimed (fields below may be mid-write)
++    pthread_t thread;
++    const char *file;
++    int line;
++    int pid;                 // current_pid() of the waiter, -1 for a host thread
++    unsigned long long since_ns; // CLOCK_MONOTONIC
++};
++extern struct ish_lock_wait ish_lock_waits[ISH_LOCK_WAIT_SLOTS];
++int ish_lock_wait_begin(void *lock, const char *file, int line);
++void ish_lock_wait_end(int slot);
++
+ static inline void __lock(lock_t *lock, __attribute__((unused)) const char *file, __attribute__((unused)) int line) {
+ #if LOCK_SLOW_TRACE
+     if (g_lock_slow_trace) {
+@@ -82,7 +108,15 @@ static inline void __lock(lock_t *lock, __attribute__((unused)) const char *file
+         goto done;
+     }
+ #endif
++#if defined(ISH_LOCK_WAIT_REGISTRY) && ISH_LOCK_WAIT_REGISTRY
++    if (pthread_mutex_trylock(&lock->m) != 0) {
++        int _slot = ish_lock_wait_begin(lock, file, line);
++        pthread_mutex_lock(&lock->m);
++        ish_lock_wait_end(_slot);
++    }
++#else
+     pthread_mutex_lock(&lock->m);
++#endif
+     lock->owner = pthread_self();
+ #if LOCK_SLOW_TRACE
+ done:;
+-- 
+2.47.3
+

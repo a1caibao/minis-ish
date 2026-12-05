@@ -10,8 +10,11 @@ AOJIT 镜像是 iSH ARM64 JIT 对某个 guest 模块（ELF 可执行文件或 .s
 ## 固定的 ish 与 abi
 
 - 录制器：从 [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)
-  `0fd17a135e78b7a0cf08a4f5831217bbb76ed22f`（= MinisRoot 的 `deps/ish`）构建的 CLI ish，`-Djit=true`，运行时 `ISH_JIT_PIC=1`。
-  ish 源码不打补丁；为适应 GitHub runner，只加了 `-Dc_args=-U_FORTIFY_SOURCE`、把 runner 主机名改短、
+  `c5c264da19148512167aa493d7bd4e50aae1b74e`（= MinisRoot 的 `deps/ish`，2026-12-05 起为上游 master）构建的 CLI ish，`-Djit=true`，运行时 `ISH_JIT_PIC=1`。
+  ish 源码打上与 App 相同的补丁系列 `aojit/ish-patches/`（= MinisRoot `deps/ish-patches/`，按文件名顺序 `git apply`，同 `deps/build_ish.sh`），
+  `images.json` 的 `ish.patches_sha256` 是这些补丁按顺序拼接后的 sha256（= MinisRoot `deps/ish/.minis-ish-patches`），不一致则构建失败。
+  **MinisRoot 改了 `deps/ish-patches` 就要同步复制到这里并更新 `patches_sha256`。**
+  另外为适应 GitHub runner，只加了 `-Dc_args=-U_FORTIFY_SOURCE`、把 runner 主机名改短、
   并用 allow-jit 等 entitlement 对 CLI 做 ad-hoc 签名（来自 MinisRoot 的 aojit-pilot 经验）。
 - abi：`/proc/ish/jit` 的 `abi xxxxxxxx`，每个任务都会读取并与镜像头比对，写进 `manifest.json` 和 Release 名。
   **镜像与 deps/ish 必须一起变**：abi 不同的 ish 会把镜像全部列为 `rejected`。MinisRoot 升级 `deps/ish` 后，
@@ -42,7 +45,7 @@ AOJIT 镜像是 iSH ARM64 JIT 对某个 guest 模块（ELF 可执行文件或 .s
   镜像作为部分镜像保留（manifest 里 `"partial": true`，翻译数下限降为 min/4）；dry run 到时则不检查 ok 标记。
   宿主机上另有 timeout + 900 秒的硬上限兜底。重型镜像（go*、libllvm、lld、nodejs、numpy、pillow*、perl）时限 7200 秒，
   workload 也改轻（go 只编译一个小模块，不碰 net/http、不交叉编译、不 -a 重编标准库；llvm 只编译一个小模块；node 只做启动、小脚本和一次 npm 安装）。
-- JIT 代码区：ish 的 JIT 代码区固定 120 MB，整个 guest 运行期间不回收。一次运行里先跑的模块（例如从空 GOCACHE 编译标准库的 go compile、
+- JIT 代码区：ish 的 JIT 代码区固定 120 MB，整个 guest 运行期间不回收（上游 99effcae 起录制时只翻译被录制的模块，代码区满了 gen.py 会拒绝该录制）。一次运行里先跑的模块（例如从空 GOCACHE 编译标准库的 go compile、
   或 libLLVM）会把代码区占满，之后才运行的模块就录不到翻译。所以 `go_link`、`lld` 各有自己的 workload：输入（GOCACHE、llc 生成的 .o）
   放在 `/var/tmp/aojit-*`，dry run 生成，录制运行沿用（同一份 rootfs），录制时主要只跑链接器。`lld` 镜像录的是 `liblldELF.so`（lld-libs），
   因为 Alpine 的 `/usr/bin/ld.lld` 只是 68 KB 的驱动。

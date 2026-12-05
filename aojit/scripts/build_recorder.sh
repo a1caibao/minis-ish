@@ -1,20 +1,24 @@
 #!/bin/bash
 # Build the recorder: a CLI ish with the emitting JIT from the pinned
-# OpenMinis/ish-arm64 commit (images.json "ish"), plus fakefsify built the way
-# MinisRoot's deps/prepare_alpine_rootfs.sh builds it. macOS arm64 only.
+# OpenMinis/ish-arm64 commit (images.json "ish") plus the patch series Minis
+# Root ships (aojit/ish-patches = MinisRoot deps/ish-patches), plus fakefsify
+# built the way MinisRoot's deps/prepare_alpine_rootfs.sh builds it. macOS
+# arm64 only.
 #
 # usage: build_recorder.sh <out dir>
 #   <out dir>/ish           the CLI (-Djit=true), ad-hoc signed with the JIT entitlements
 #   <out dir>/fakefsify
 #   <out dir>/jit_aot/      tools/jit_aot of the same commit (gen.py, compact.py, record.sh)
-#   <out dir>/ish.commit    the commit it was built from
+#   <out dir>/ish.commit    the commit it was built from, then the patch series' sha256
 #
 # Build flags follow MinisRoot deps/aot/README.md ("Re-recording") plus the two
 # fixes the MinisRoot aojit-pilot workflow needed on GitHub's macOS runners:
 #   -Dc_args=-U_FORTIFY_SOURCE  (fortify aborts in sys_uname on long host names;
 #                                the jobs also set a short host name)
 #   codesign with allow-jit / allow-unsigned-executable-memory / disable-library-validation
-# The ish sources themselves are not patched, so the abi is the pinned commit's.
+# The ish sources get exactly the app's patch series (applied in name order with
+# git apply, as MinisRoot deps/build_ish.sh does), so the recorder is the
+# kernel the app ships and its abi is the app's.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$(mkdir -p "$1" && cd "$1" && pwd)"
@@ -29,6 +33,18 @@ git -C "$SRC" remote add origin "$REPO"
 git -C "$SRC" fetch -q --depth 1 origin "$COMMIT"
 git -C "$SRC" checkout -q FETCH_HEAD
 test "$(git -C "$SRC" rev-parse HEAD)" = "$COMMIT"
+
+PDIR="$HERE/ish-patches"
+WANT_SUM=$(python3 -c "import json; print(json.load(open('$HERE/images.json'))['ish'].get('patches_sha256', ''))")
+PSUM=""
+if ls "$PDIR"/*.patch >/dev/null 2>&1; then
+    PSUM=$(cat "$PDIR"/*.patch | shasum -a 256 | cut -d' ' -f1)
+    for p in "$PDIR"/*.patch; do
+        git -C "$SRC" apply --whitespace=nowarn "$p" || { echo "❌ ish patch does not apply: $(basename "$p")"; exit 1; }
+        echo "==> ish patch applied: $(basename "$p")"
+    done
+fi
+[ "$PSUM" = "$WANT_SUM" ] || { echo "❌ ish-patches sha256 $PSUM != images.json ish.patches_sha256 $WANT_SUM"; exit 1; }
 
 export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
 
@@ -49,7 +65,7 @@ echo "==> fakefsify (native build, guest x86, as deps/prepare_alpine_rootfs.sh d
 cp "$SRC/build-rec/ish" "$OUT/ish"
 cp "$SRC/build-native/tools/fakefsify" "$OUT/fakefsify"
 rm -rf "$OUT/jit_aot"; cp -R "$SRC/tools/jit_aot" "$OUT/jit_aot"
-echo "$COMMIT" > "$OUT/ish.commit"
+printf '%s\n%s\n' "$COMMIT" "${PSUM:-no-patches}" > "$OUT/ish.commit"
 
 cat > /tmp/jit.plist <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

@@ -1,0 +1,175 @@
+From b1d34988576a366a346a64cc9f0796397186aa8a Mon Sep 17 00:00:00 2001
+From: doimty <78968666+doimty@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 13:56:25 +0000
+Subject: [PATCH 2/2] feat(jit): link up to 256 AOT images and warn about any
+ image over the limit (T-ish-upgrade)
+
+AOT_MAX was 64 and ish_aot_register() dropped every image past it without a
+word; Minis Root links 65 or more. The per-module image sets (mod_same,
+mod_family) were single uint64_t bit masks indexed by image number, so the
+limit could not simply be raised: they are now struct aot_set, AOT_WORDS
+64-bit words, with add / has / any / any_below helpers.
+
+- AOT_MAX 256; aot_rejected[] follows it.
+- An image registered past AOT_MAX prints a warning naming it, and
+  /proc/ish/jit reports the limit and how many were dropped.
+- jit_abi() is unchanged: no emitted code or recorded layout depends on it.
+---
+ asbestos/guest-arm64/jit.c | 64 ++++++++++++++++++++++++++------------
+ 1 file changed, 44 insertions(+), 20 deletions(-)
+
+diff --git a/asbestos/guest-arm64/jit.c b/asbestos/guest-arm64/jit.c
+index b727b6ec..c85eae00 100644
+--- a/asbestos/guest-arm64/jit.c
++++ b/asbestos/guest-arm64/jit.c
+@@ -2263,7 +2263,24 @@ static bool rec_module(int mod) {
+ static unsigned *mod_next_idx;   // per module: indices handed out (reg_lock)
+ static const struct aot_module **mod_aot;   // per module: its AOT image, if any (reg_lock)
+ static uint8_t *mod_aot_known;
+-static uint64_t *mod_same, *mod_family;   // per module: bit i = aot_images[i] is its build / of its family (reg_lock)
++// Most AOT images one binary can link in. Bit sets over aot_images[] are
++// AOT_WORDS 64-bit words wide, so this is not limited to 64 any more.
++#define AOT_MAX 256
++#define AOT_WORDS ((AOT_MAX + 63) / 64)
++struct aot_set { uint64_t w[AOT_WORDS]; };
++static inline void aot_set_add(struct aot_set *s, unsigned i) { s->w[i / 64] |= 1ULL << (i % 64); }
++static inline bool aot_set_has(const struct aot_set *s, unsigned i) { return s->w[i / 64] >> (i % 64) & 1; }
++static inline bool aot_set_any(const struct aot_set *s) {
++    for (unsigned k = 0; k < AOT_WORDS; k++)
++        if (s->w[k]) return true;
++    return false;
++}
++static inline bool aot_set_any_below(const struct aot_set *s, unsigned i) {   // any bit < i
++    for (unsigned k = 0; k < i / 64; k++)
++        if (s->w[k]) return true;
++    return i % 64 && (s->w[i / 64] & ((1ULL << (i % 64)) - 1));
++}
++static struct aot_set *mod_same, *mod_family;   // per module: bit i = aot_images[i] is its build / of its family (reg_lock)
+ static uint64_t *mod_blocks, *mod_hits, *mod_moved;   // per module: blocks translated or looked up, AOT installs,
+                                                      // of which from an image of another version
+ static unsigned mod_next_cap;
+@@ -2278,7 +2295,7 @@ static unsigned mod_next_cap;
+ 
+ static const struct aot_module **aot_images;
+ static unsigned aot_nimages;
+-static const struct aot_module *aot_rejected[64];   // registered, made with other conventions or layouts
++static const struct aot_module *aot_rejected[AOT_MAX];   // registered, made with other conventions or layouts
+ static unsigned aot_nrejected;
+ static _Atomic bool aot_off;    // /proc/ish/jit "off": blocks compiled from now on skip the images
+ static bool aot_family = true;  // images also serve other versions of their module (ISH_AOT_FAMILY=0: no)
+@@ -2286,13 +2303,18 @@ static bool aot_family = true;  // images also serve other versions of their mod
+ // Images register themselves from a constructor in their own object (see
+ // tools/jit_aot/gen.py), before main: the binary that links an image in is
+ // the only thing that knows about it.
+-#define AOT_MAX 64
+ static const struct aot_module *aot_registered[AOT_MAX];
+-static unsigned aot_nregistered;
++static unsigned aot_nregistered, aot_noverflow;
+ 
+ void ish_aot_register(const struct aot_module *m) {
+-    if (aot_nregistered < AOT_MAX)
++    if (aot_nregistered < AOT_MAX) {
+         aot_registered[aot_nregistered++] = m;
++        return;
++    }
++    // Never drop an image silently: say which one and how many in all.
++    aot_noverflow++;
++    fprintf(stderr, "⚠️  AOT image of %s not used: more than AOT_MAX (%d) images linked in (%u dropped so far)\n",
++            m && m->path ? m->path : "?", AOT_MAX, aot_noverflow);
+ }
+ 
+ // Bump whenever the code emitted for some guest instruction, stub or exit
+@@ -2336,7 +2358,7 @@ static void aot_init(void) {
+             m->n_pinned != n_pinned) {
+             fprintf(stderr, "⚠️  AOT image of %s was made by an ish with other conventions or layouts "
+                     "(abi %08x, this ish %08x), not used\n", m->path, m->abi, abi);
+-            if (aot_nrejected < 64)
++            if (aot_nrejected < AOT_MAX)
+                 aot_rejected[aot_nrejected++] = m;
+             continue;
+         }
+@@ -2364,9 +2386,9 @@ static bool mod_tables_fit(int mod) {   // reg_lock held
+     if (hits) mod_hits = hits;
+     uint64_t *moved = realloc(mod_moved, cap * sizeof(*moved));
+     if (moved) mod_moved = moved;
+-    uint64_t *same = realloc(mod_same, cap * sizeof(*same));
++    struct aot_set *same = realloc(mod_same, cap * sizeof(*same));
+     if (same) mod_same = same;
+-    uint64_t *family = realloc(mod_family, cap * sizeof(*family));
++    struct aot_set *family = realloc(mod_family, cap * sizeof(*family));
+     if (family) mod_family = family;
+     if (!idx || !img || !known || !blocks || !hits || !moved || !same || !family)
+         return false;
+@@ -2396,11 +2418,11 @@ static const struct aot_module *mod_image(int mod) {
+             if (match == IMG_NONE)
+                 continue;
+             if (match == IMG_SAME)
+-                mod_same[mod] |= 1ULL << i;
++                aot_set_add(&mod_same[mod], i);
+             else
+-                mod_family[mod] |= 1ULL << i;
++                aot_set_add(&mod_family[mod], i);
+             // shown in /proc/ish/jit: this build's image if there is one
+-            if (!mod_aot[mod] || (match == IMG_SAME && !(mod_same[mod] & ((1ULL << i) - 1))))
++            if (!mod_aot[mod] || (match == IMG_SAME && !aot_set_any_below(&mod_same[mod], i)))
+                 mod_aot[mod] = aot_images[i];
+         }
+     }
+@@ -2652,9 +2674,9 @@ static const struct aot_trans *aot_find_moved(const struct aot_module *m, const
+ // Look b up in the images recorded from this very file (at its file offset).
+ static const struct aot_trans *aot_find_same(int mod, const struct fiber_block *b, const struct jit_units *U,
+                                              const uint32_t *key, unsigned nkey, const struct aot_module **found) {
+-    uint64_t images = mod_same[mod];   // mod_image() made it
+-    for (unsigned i = 0; images; i++, images >>= 1) {
+-        if (!(images & 1))
++    const struct aot_set *images = &mod_same[mod];   // mod_image() made it
++    for (unsigned i = 0; i < aot_nimages; i++) {
++        if (!aot_set_has(images, i))
+             continue;
+         const struct aot_trans *t = aot_find(i, b, U, key, nkey);
+         if (t) {
+@@ -2671,9 +2693,9 @@ static const struct aot_trans *aot_find_family(int mod, const struct fiber_block
+                                                const uint32_t *key, unsigned nkey, struct aot_place *place,
+                                                uint64_t off, const struct aot_module **found, uint64_t *dbase,
+                                                bool *fixed) {
+-    uint64_t images = mod_family[mod];
+-    for (unsigned i = 0; images; i++, images >>= 1) {
+-        if (!(images & 1))
++    const struct aot_set *images = &mod_family[mod];
++    for (unsigned i = 0; i < aot_nimages; i++) {
++        if (!aot_set_has(images, i))
+             continue;
+         const struct aot_module *m = aot_images[i];
+         // at its recorded offset: base (a candidate aot_find_moved() turned
+@@ -2748,7 +2770,7 @@ static const struct aot_trans *aot_lookup(int mod, const struct fiber_block *b,
+     *dbase = b->addr - off;
+     *fixed = false;
+     const struct aot_trans *t = aot_find_same(mod, b, U, key, nkey, found);
+-    if (t || !mod_family[mod])
++    if (t || !aot_set_any(&mod_family[mod]))
+         return t;
+     uint64_t h2, h = reg_hash(key, nkey, &h2);
+     if (!aot_memo)
+@@ -3389,7 +3411,9 @@ size_t jit_describe(char *buf, size_t size) {
+     OUT("image lookups: %.1f ms (%llu answered from the memo; %llu searches of other versions: %.1f ms)\n",
+         jit_ticks_ms(st_find_ticks), (unsigned long long) st_memo_hits,
+         (unsigned long long) st_search_n, jit_ticks_ms(st_search_ticks));
+-    OUT("images: %u in use, %u rejected (abi %08x)\n", aot_nimages, aot_nrejected, jit_abi());
++    OUT("images: %u in use, %u rejected (abi %08x), max %d\n", aot_nimages, aot_nrejected, jit_abi(), AOT_MAX);
++    if (aot_noverflow)
++        OUT("  %u more image(s) linked in but dropped: over AOT_MAX (%d)\n", aot_noverflow, AOT_MAX);
+     for (unsigned i = 0; i < aot_nimages; i++)
+         OUT("  ok        %s (%u translations, family %s)\n", aot_images[i]->path, aot_images[i]->ntrans,
+             aot_images[i]->family ? aot_images[i]->family : "-");
+@@ -3412,7 +3436,7 @@ size_t jit_describe(char *buf, size_t size) {
+     for (unsigned i = 0; i < aot_nimages; i++) {
+         bool seen = false;
+         for (unsigned m = 0; m < mod_next_cap && !seen; m++)
+-            seen = mod_aot_known[m] && ((mod_same[m] | mod_family[m]) >> i & 1);
++            seen = mod_aot_known[m] && (aot_set_has(&mod_same[m], i) || aot_set_has(&mod_family[m], i));
+         if (!seen)
+             OUT("  %-40s not loaded by any process yet\n", aot_images[i]->path);
+     }
+-- 
+2.47.3
+

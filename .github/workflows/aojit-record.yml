@@ -1,7 +1,7 @@
 name: AOJIT record
 
 # Record AOJIT images (aojit/images.json) with a CLI ish built from the pinned OpenMinis/ish-arm64
-# commit, on the Minis app's own rootfs, and publish them as the release aojit-<abi>.
+# commit plus Minis Root's patch series (aojit/ish-patches), on the Minis app's own rootfs, and publish them as the release aojit-<abi>.
 # See aojit/README.md.
 
 on:
@@ -63,7 +63,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: recorder
-          key: aojit-recorder-${{ needs.plan.outputs.ish }}-${{ hashFiles('aojit/scripts/build_recorder.sh', 'aojit/scripts/prepare_rootfs.sh') }}-macos26
+          key: aojit-recorder-${{ needs.plan.outputs.ish }}-${{ hashFiles('aojit/scripts/build_recorder.sh', 'aojit/scripts/prepare_rootfs.sh', 'aojit/ish-patches/*.patch') }}-macos26
       - name: Build tools
         if: steps.cache.outputs.cache-hit != 'true'
         run: brew install meson ninja libarchive pkg-config lld llvm
@@ -78,6 +78,7 @@ jobs:
           set -euo pipefail
           sudo scutil --set HostName aojit; sudo hostname aojit
           otool -L recorder/ish
+          cat recorder/ish.commit
           ISH_JIT_PIC=1 recorder/ish -f "$PWD/recorder/rootfs/alpine-rootfs" /bin/sh -c 'cat /etc/alpine-release; uname -a; cat /proc/ish/jit' 2>&1 | grep -v '^NETDIAG' | head -20
       - name: Pack
         run: tar -cf recorder.tar recorder
