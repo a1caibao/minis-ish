@@ -86,7 +86,7 @@
   "node": {
    "batch": "tools",
    "apk": "nodejs npm python3",
-   "setup": "",
+   "setup": "sh /tmp/aojit/setup.sh node",
    "certs": false
   },
   "numpy": {
