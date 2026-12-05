@@ -76,6 +76,17 @@ if [ -n "$SETUP" ]; then
     grep -q FAIL "$OUT/setup.log" && die "group setup printed FAIL (setup.log)"
 fi
 
+# Run a guest command with a host-side time limit (macOS has no timeout(1)): a hung workload
+# fails its image instead of holding the job for hours.
+with_limit() {
+    local limit=$1; shift
+    "$@" & local pid=$!
+    ( sleep "$limit"; echo "FAIL timeout: guest run exceeded ${limit}s"; pkill -9 -P $pid 2>/dev/null; kill -9 $pid 2>/dev/null ) & local w=$!
+    wait $pid; local rc=$?
+    kill $w 2>/dev/null; wait $w 2>/dev/null
+    return $rc
+}
+
 ver_of() {  # installed version of an apk package
     awk -v p="$1" 'index($0, p "-") == 1 { v = substr($0, length(p) + 2); if (v ~ /^[0-9][^-]*-r[0-9]+$/) print v }' "$2" | head -1
 }
@@ -87,6 +98,7 @@ for img in "${IMAGES[@]}"; do
     D="$OUT/$img"; rm -rf "$D"; mkdir -p "$D"
     PKG=$(J image "$img" pkg); MOD=$(J image "$img" module); WL=$(J image "$img" workload)
     OK=$(J image "$img" ok); MIN=$(J image "$img" min); BUNDLED=$(J image "$img" bundled); NAME=$(J image "$img" name)
+    LIMIT=$(J image "$img" timeout)
     fail() { echo "❌ $img: $*"; echo "$*" > "$D/error.txt"; FAILS+=("$img"); }
     step "🎯 $img: $PKG / module '$MOD' / /tmp/aojit/$WL"
     VER=$(ver_of "$PKG" "$OUT/apk-installed.txt")
@@ -101,7 +113,7 @@ for img in "${IMAGES[@]}"; do
     if [[ "$DRY_DONE" != *" $WL "* ]]; then
         step "🧪 dry run /tmp/aojit/$WL"
         s=$(date +%s)
-        g "sh /tmp/aojit/$WL; echo workload-rc=\$?" > "$WORK/dry_${WL//\//_}.log"
+        with_limit "$LIMIT" g "sh /tmp/aojit/$WL; echo workload-rc=\$?" > "$WORK/dry_${WL//\//_}.log" 2>&1
         echo "dry run $(( $(date +%s) - s ))s"; tail -5 "$WORK/dry_${WL//\//_}.log"
         DRY_DONE="$DRY_DONE$WL "
     fi
@@ -112,8 +124,9 @@ for img in "${IMAGES[@]}"; do
 
     step "📼 recording $img"
     rec="$WORK/$img.jsonl"; rm -f "$rec"; s=$(date +%s)
-    ISH_JIT_PIC=1 ISH_JIT_RECORD="$rec" ISH_JIT_RECORD_MOD="$MOD" "$I" -f "$ROOT" /bin/sh "/tmp/aojit/$WL" 2>&1 |
-        { grep -v '^NETDIAG' || true; } > "$D/record.log"
+    rec_run() { ISH_JIT_PIC=1 ISH_JIT_RECORD="$rec" ISH_JIT_RECORD_MOD="$MOD" "$I" -f "$ROOT" /bin/sh "/tmp/aojit/$WL" 2>&1 |
+        { grep -v '^NETDIAG' || true; }; }
+    with_limit "$LIMIT" rec_run > "$D/record.log" 2>&1
     REC_S=$(( $(date +%s) - s )); echo "recording run ${REC_S}s"
     grep -n FAIL "$D/record.log" | head -20 && { fail "recording run printed FAIL"; continue; }
     [ -s "$rec" ] || { fail "no recording written (module '$MOD' never translated?)"; continue; }

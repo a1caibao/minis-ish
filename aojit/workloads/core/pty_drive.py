@@ -6,9 +6,28 @@ import fcntl, os, pty, re, select, signal, struct, sys, termios, time
 ENV = dict(os.environ, TERM='xterm-256color', HOME='/root', LANG='C.UTF-8', PS1='PROMPT$ ', INPUTRC='/dev/null')
 
 
+PROCS = []
+
+
+def reap():
+    # Kill every program still attached to a pty: a leftover child would keep the ish run alive.
+    for p in PROCS:
+        try:
+            os.kill(p.pid, signal.SIGKILL)
+            os.waitpid(p.pid, 0)
+        except (ProcessLookupError, ChildProcessError):
+            pass
+        try:
+            os.close(p.fd)
+        except OSError:
+            pass
+    PROCS.clear()
+
+
 def fail(msg):
     print(f'FAIL term: {msg}', flush=True)
-    sys.exit(1)
+    reap()
+    os._exit(1)
 
 
 class P:
@@ -22,6 +41,7 @@ class P:
                 os._exit(127)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
         self.buf = b''
+        PROCS.append(self)
 
     def _read(self, t):
         r, _, _ = select.select([self.fd], [], [], t)
@@ -195,7 +215,13 @@ def tput():
 
 
 S = {'bash': bash, 'python': python, 'bc': bc, 'sqlite': sqlite, 'less': less, 'curses': curses, 'tput': tput}
+signal.signal(signal.SIGALRM, lambda *a: fail('session watchdog (600 s)'))
 for name in (S if sys.argv[1:] == ['all'] else sys.argv[1:]):
     t = time.time()
-    S[name]()
+    signal.alarm(600)
+    try:
+        S[name]()
+    finally:
+        signal.alarm(0)
+        reap()
     print(f'term session {name} ok ({time.time() - t:.1f}s)', flush=True)

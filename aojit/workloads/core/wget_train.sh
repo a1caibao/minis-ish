@@ -21,7 +21,7 @@ $G -q -S -O /dev/null $H/blob/1 2> hdr.txt; grep -qi 'content-length' hdr.txt ||
 $G --progress=dot:mega -O /dev/null $H/blob/4 2> prog.txt || f progress
 wget -q -O /dev/null https://localhost:8470/json 2>/dev/null && f "unverified certificate accepted"
 for i in 1 2 3 4 5 6 7 8; do echo "$P/docs/d$i.txt"; done > urls.txt; wget -q -T 60 -i urls.txt -P list && [ $(ls list | wc -l) = 8 ] || f "url list"
-wget -q -T 60 -r -np -l 3 -k -p -P mirror $P/index.html; [ $(find mirror -type f | wc -l) -gt 40 ] || f "recursive mirror ($(find mirror -type f | wc -l) files)"
+wget -q -T 60 -r -np -l inf -k -p -P mirror $P/index.html; [ $(find mirror -type f | wc -l) -gt 60 ] || f "recursive mirror ($(find mirror -type f | wc -l) files)"
 $G -q -r -np -l 2 -P mirror2 $H/index.html; [ $(find mirror2 -type f | wc -l) -gt 5 ] || f "https mirror"
 wget -q -T 60 -N $P/docs/d1.txt && wget -q -T 60 -N $P/docs/d1.txt || f timestamping
 wget -q -T 60 -O - $P/status/404 2>/dev/null && f "404 accepted"

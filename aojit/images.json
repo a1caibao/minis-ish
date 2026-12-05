@@ -6,7 +6,8 @@
   "workload: guest path under /tmp/aojit (aojit/workloads); ok: markers the dry run must print; min: translation floor.",
   "bundled: module ships in the app rootfs; its version must not change after apk add.",
   "Skipped: frida*, class-dump, ldid (own builds), ca-certificates, py3-pip, py3-setuptools, musl-dev, python3-dev (no ELF worth an image),",
-  "sqlmap/nikto (scripts; perl covers nikto), gobuster/hashcat (not in Alpine 3.21 main/community), sqlite3 CLI (thin; libsqlite3 has an image)."
+  "sqlmap/nikto (scripts; perl covers nikto), gobuster/hashcat (not in Alpine 3.21 main/community), sqlite3 CLI (thin; libsqlite3 has an image).",
+  "min of core images: about 75% of the first GitHub recording (run 47500514631, 2026-12-05)."
  ],
  "ish": {
   "repo": "https://github.com/OpenMinis/ish-arm64.git",
@@ -175,7 +176,7 @@
    "module": "/bin/busybox",
    "workload": "core/busybox_train.sh",
    "ok": "busybox-train-ok",
-   "min": 4000,
+   "min": 4970,
    "bundled": true
   },
   "zlib": {
@@ -184,7 +185,7 @@
    "module": "libz.so",
    "workload": "zlib/zlib_train.sh",
    "ok": "zlib-train-ok",
-   "min": 300,
+   "min": 710,
    "bundled": true
   },
   "libcrypto": {
@@ -211,7 +212,7 @@
    "module": "libpython3.12",
    "workload": "core/python_train.sh",
    "ok": "python-train-ok",
-   "min": 5000
+   "min": 36040
   },
   "sqlite": {
    "group": "python",
@@ -219,7 +220,7 @@
    "module": "libsqlite3.so",
    "workload": "net/sqlite_train.sh",
    "ok": "sqlite-train-ok",
-   "min": 500
+   "min": 11720
   },
   "expat": {
    "group": "python",
@@ -227,7 +228,7 @@
    "module": "libexpat.so",
    "workload": "core/expat_train.sh",
    "ok": "expat-train-ok",
-   "min": 200
+   "min": 1440
   },
   "libffi": {
    "group": "python",
@@ -235,7 +236,7 @@
    "module": "libffi.so",
    "workload": "core/libffi_train.sh",
    "ok": "ffi-train-ok",
-   "min": 100
+   "min": 230
   },
   "py_json": {
    "group": "pyext",
@@ -243,7 +244,7 @@
    "module": "lib-dynload/_json.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 590
   },
   "py_hashlib": {
    "group": "pyext",
@@ -251,7 +252,7 @@
    "module": "lib-dynload/_hashlib.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 350
   },
   "py_blake2": {
    "group": "pyext",
@@ -259,7 +260,7 @@
    "module": "lib-dynload/_blake2.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 210
   },
   "py_struct": {
    "group": "pyext",
@@ -267,7 +268,7 @@
    "module": "lib-dynload/_struct.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 290
   },
   "py_datetime": {
    "group": "pyext",
@@ -275,7 +276,7 @@
    "module": "lib-dynload/_datetime.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 480
   },
   "py_binascii": {
    "group": "pyext",
@@ -283,7 +284,7 @@
    "module": "lib-dynload/binascii.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 150
   },
   "py_math": {
    "group": "pyext",
@@ -291,7 +292,7 @@
    "module": "lib-dynload/math.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 70
   },
   "py_zlib": {
    "group": "pyext",
@@ -299,7 +300,7 @@
    "module": "lib-dynload/zlib.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 280
   },
   "py_socket": {
    "group": "pyext",
@@ -307,7 +308,7 @@
    "module": "lib-dynload/_socket.cpython-312",
    "workload": "core/pyext_train.sh",
    "ok": "pyext-train-ok",
-   "min": 30
+   "min": 1020
   },
   "py_select": {
    "group": "pyext",
@@ -347,7 +348,7 @@
    "module": "libreadline.so",
    "workload": "core/term_train.sh",
    "ok": "term-train-ok",
-   "min": 300
+   "min": 2680
   },
   "ncurses": {
    "group": "term",
@@ -371,7 +372,7 @@
    "module": "libcurl.so",
    "workload": "core/curl_train.sh",
    "ok": "curl-train-ok",
-   "min": 1500
+   "min": 7260
   },
   "nghttp2": {
    "group": "net",
@@ -379,7 +380,7 @@
    "module": "libnghttp2.so",
    "workload": "core/curl_train.sh",
    "ok": "curl-train-ok",
-   "min": 200
+   "min": 1200
   },
   "curl": {
    "group": "net",
@@ -387,7 +388,7 @@
    "module": "/usr/bin/curl",
    "workload": "core/curl_train.sh",
    "ok": "curl-train-ok",
-   "min": 300
+   "min": 1500
   },
   "wget": {
    "group": "net",
@@ -411,7 +412,7 @@
    "module": "/usr/bin/git",
    "workload": "core/git_train.sh",
    "ok": "git-train-ok",
-   "min": 3000
+   "min": 28300
   },
   "xz": {
    "group": "dev",
@@ -419,7 +420,7 @@
    "module": "liblzma.so",
    "workload": "core/xz_train.sh",
    "ok": "xz-train-ok",
-   "min": 300
+   "min": 2850
   },
   "zstd": {
    "group": "dev",
@@ -427,7 +428,7 @@
    "module": "libzstd.so",
    "workload": "core/zstd_train.sh",
    "ok": "zstd-train-ok",
-   "min": 300
+   "min": 4840
   },
   "ssh": {
    "group": "ssh",
@@ -435,7 +436,7 @@
    "module": "/usr/bin/ssh",
    "workload": "core/ssh_record.sh",
    "ok": "ssh-train-ok",
-   "min": 2000
+   "min": 6680
   },
   "scp": {
    "group": "ssh",
@@ -443,7 +444,7 @@
    "module": "/usr/bin/scp",
    "workload": "core/ssh_record.sh",
    "ok": "ssh-train-ok",
-   "min": 200
+   "min": 1210
   },
   "nodejs": {
    "group": "node",

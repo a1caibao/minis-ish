@@ -2,6 +2,7 @@
 // exceptions (unwinding through libgcc_s), threads, chrono, filesystem, locale.
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -64,7 +65,7 @@ int main(int argc, char **argv) {
             catch (const ParseError &e) { caught++; }
             catch (const std::exception &e) { std::cerr << "unexpected " << e.what() << "\n"; return 2; }
         }
-        try { std::vector<int>().at(5); } catch (const std::out_of_range &) { caught++; }
+        try { (void) std::vector<int>().at(5); } catch (const std::out_of_range &) { caught++; }
         try { throw std::variant<int, std::string>("s"); } catch (std::variant<int, std::string> &) { caught++; }
         if (caught != 1002) { std::cerr << "caught " << caught << "\n"; return 3; }
         // threads, mutex, atomics, shared_ptr
@@ -83,7 +84,8 @@ int main(int argc, char **argv) {
         fs::create_directories(dir / "sub");
         for (int i = 0; i < 50; i++) { std::ofstream(dir / "sub" / ("f" + std::to_string(i) + ".txt")) << lines[i] << "\n"; }
         size_t n = 0; for (auto &e : fs::recursive_directory_iterator(dir)) n += e.is_regular_file();
-        fs::remove_all(dir);
+        std::error_code ec; fs::remove_all(dir, ec);   // ish: remove_all can fail with EPERM, fall back to rm
+        if (ec) std::system(("rm -rf " + dir.string()).c_str());
         checksum += (long) n;
     }
     auto now = std::chrono::system_clock::now().time_since_epoch().count();

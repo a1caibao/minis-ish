@@ -23,6 +23,8 @@ def image_field(name, field):
         return i.get('name', name)
     if field == 'bundled':
         return '1' if i.get('bundled') else '0'
+    if field == 'timeout':
+        return str(i.get('timeout', 1800))
     if field == 'min':
         return str(i.get('min', 200))
     return str(i.get(field, ''))
