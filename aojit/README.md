@@ -118,7 +118,8 @@ deps/build_ish.sh
 frida*、class-dump、ldid（用户自己的 ish 构建）；ca-certificates、py3-pip、py3-setuptools、musl-dev、python3-dev（没有值得录的 ELF）；
 sqlmap、nikto（纯脚本，nikto 由 perl 镜像覆盖）；gobuster、hashcat（Alpine 3.21 main/community 中没有，只在 edge/testing）；
 sqlite3 CLI（很薄，libsqlite3 已有镜像）。
-readline、bash（在 CLI ish 上录制超过 1800 秒仍不结束，已放弃；term 组仍安装 bash，只用来驱动 ncurses 的 workload）。
+
+readline、bash：2026-12-05 22:04 +08 起按用户要求恢复录制（term 组，guest 时限 2400 s）。旧内核 0fd17a13 上录制超过 1800 秒不结束而一度放弃；现在即使再卡住，也会按时限保留不少于 min/4 的部分镜像。
 
 ## 来源与许可
 
