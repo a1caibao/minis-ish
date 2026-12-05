@@ -21,9 +21,14 @@ AOJIT 镜像是 iSH ARM64 JIT 对某个 guest 模块（ELF 可执行文件或 .s
 
 - 每组任务都从 App 自带的 rootfs 开始：`scripts/prepare_rootfs.sh` 照搬 MinisRoot `deps/prepare_alpine_rootfs.sh`
   （Alpine 3.21.0 aarch64 minirootfs → fakefsify → 同样的 configure 步骤，配置段逐字复制）。
-- 自带模块（musl、busybox、zlib、libcrypto3、libssl3）标为 `bundled`：`apk add` 之后版本必须不变，否则该镜像失败。
-  因此 TLS 组绝不装 `openssl` CLI，C++ 组（g++ 会拉新 musl）不录 musl。
+- 然后在 guest 里 `apk update && apk upgrade --available`，把整个 rootfs 升级到录制当天的 Alpine v3.21 仓库版本，
+  再用 `apk version -l '<'` 确认没有比仓库旧的包。原因：设备上任何一次 `apk add` 都会顺带升级 musl / busybox / openssl，
+  而 Alpine 只保留每个包的最新修订版，按 minirootfs 3.21.0 旧版本录的镜像永远对不上用户的库。
+  升级时间与升级后的基础包版本写进 `manifest.json` 的 `alpine_snapshot`（`date`、`repositories`、`core`、`base`）。
+- 自带模块（musl、busybox、zlib、libcrypto3、libssl3）仍标为 `bundled`（App 里没有安装按钮），但版本 = 当天仓库版本；
+  `apk add` 之后版本必须不变，否则该镜像失败。
 - 其余模块为录制当天 `apk add` 安装的版本（Alpine v3.21 main/community）。版本写进文件名和 manifest。
+  仓库更新后重新录制（`replace`）即可跟上。
 - 其他版本的同一模块仍可通过 family 匹配（文件名模式，如 `libz.so.1*`）获得部分加速。
 
 ## 清单 `images.json`
@@ -59,6 +64,8 @@ Actions → **AOJIT record** → Run workflow：
 - `batch`：`core` | `tools` | `big` | `all`
 - `images`：可选，只录这些镜像（空格分隔，覆盖 batch），例如 `libssl python3`
 - `publish`：是否更新 Release
+- `replace`：用本次结果整体替换 Release 内容（同一个 tag，旧镜像、旧压缩包和旧 manifest 全部丢弃）；
+  全量重录（`batch=all`）时打开，否则会混入旧快照的镜像
 
 流程：`plan`（按组拆矩阵）→ `recorder`（构建录制器 + App rootfs，按 ish 提交缓存）→ `record`（每组一个 macOS 任务，最多并行 5 个，单任务上限 5.5 小时）
 → `publish`（汇总，创建/更新 Release）。只录部分镜像时，会叠加到 Release 中已有的同批次压缩包上，不会丢掉其他镜像。
@@ -68,7 +75,7 @@ Actions → **AOJIT record** → Run workflow：
 | 附件 | 内容 |
 |---|---|
 | `aojit-<abi>-core-S.tar.zst` | core 批次全部 `.S`（`zstd -19`）；tools、big 各一个同名格式的包 |
-| `manifest.json` | 每个镜像：文件名、包与版本、模块路径、build-id、family、abi、翻译数、`.S` 大小、sha256、录制时间 |
+| `manifest.json` | 每个镜像：文件名、包与版本、模块路径、build-id、family、abi、翻译数、`.S` 大小、sha256、录制时间；`alpine_snapshot`：rootfs 升级日期与基础包版本 |
 | `SHA256SUMS` | 以上附件的 sha256 |
 
 单个附件超过 1.9 GB 时拆成 `…-S.tar.zst.part00`、`.part01`…，按顺序 `cat` 拼接后再解压。
@@ -100,6 +107,7 @@ deps/build_ish.sh
 frida*、class-dump、ldid（用户自己的 ish 构建）；ca-certificates、py3-pip、py3-setuptools、musl-dev、python3-dev（没有值得录的 ELF）；
 sqlmap、nikto（纯脚本，nikto 由 perl 镜像覆盖）；gobuster、hashcat（Alpine 3.21 main/community 中没有，只在 edge/testing）；
 sqlite3 CLI（很薄，libsqlite3 已有镜像）。
+readline、bash（在 CLI ish 上录制超过 1800 秒仍不结束，已放弃；term 组仍安装 bash，只用来驱动 ncurses 的 workload）。
 
 ## 来源与许可
 

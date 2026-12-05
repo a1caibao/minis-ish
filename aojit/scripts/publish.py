@@ -2,14 +2,17 @@
 """Collect the recording jobs' results and create / update the release aojit-<abi>.
 
 usage: publish.py <artifacts dir> <work dir>
-  env GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID, GH_TOKEN (gh CLI), DRY_RUN=1 to skip the upload
+  env GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID, GH_TOKEN (gh CLI), DRY_RUN=1 to skip the upload,
+      REPLACE=1 to rebuild the release from this run alone (old images, tarballs and manifest dropped)
 
 Assets of aojit-<abi>:
   aojit-<abi>-<batch>-S.tar.zst   the .S images of one batch (zstd -19); split into .partNN when > 1.9 GB
   manifest.json                   every image in the release (merged across runs)
   SHA256SUMS                      sha256 of the assets above
 A run that records only some images of a batch overlays them on the batch tarball already in the
-release, so a partial re-record never drops the rest of the batch.
+release, so a partial re-record never drops the rest of the batch (unless REPLACE=1).
+alpine_snapshot in manifest.json: when the recording rootfs was upgraded to the Alpine repo
+(apk upgrade --available) and the resulting base package versions.
 """
 import glob
 import hashlib
@@ -25,6 +28,36 @@ M = json.load(open(os.path.join(HERE, 'images.json')))
 SPLIT = 1900 * 1024 * 1024
 REPO = os.environ.get('GITHUB_REPOSITORY', 'doimty/minis-ish')
 DRY = os.environ.get('DRY_RUN') == '1'
+REPLACE = os.environ.get('REPLACE') in ('1', 'true')
+CORE = ('musl', 'busybox', 'zlib', 'libcrypto3', 'libssl3', 'apk-tools', 'alpine-baselayout', 'ca-certificates-bundle')
+
+
+def pkgver(line):
+    """'musl-1.2.5-r12' -> ('musl', '1.2.5-r12')"""
+    parts = line.rsplit('-', 2)
+    return parts[0], parts[1] + '-' + parts[2]
+
+
+def snapshot(art):
+    snaps = [json.load(open(p)) for p in glob.glob(os.path.join(art, '**', 'snapshot.json'), recursive=True)]
+    if not snaps:
+        return None
+    vers = {}
+    for s in snaps:
+        for line in s['packages']:
+            n, v = pkgver(line)
+            vers.setdefault(n, set()).add(v)
+    dates = sorted(s['date'] for s in snaps)
+    return {
+        'date': dates[0][:10],
+        'upgraded_at': [dates[0], dates[-1]],
+        'rootfs': f"alpine-minirootfs-{M['alpine']['release']}-{M['alpine']['arch']} + apk upgrade --available",
+        'repositories': sorted({r for s in snaps for r in s['repositories']}),
+        'base': {n: sorted(v)[0] for n, v in sorted(vers.items())},
+        'core': {n: sorted(vers[n])[0] for n in CORE if n in vers},
+        'inconsistent': {n: sorted(v) for n, v in sorted(vers.items()) if len(v) > 1},
+        'groups': sorted(s['group'] for s in snaps),
+    }
 
 
 def sh(*args, check=True, capture=False):
@@ -64,6 +97,7 @@ def main():
     print(f'{len(new)} images recorded, {len(failed)} failed, abi {abi}')
 
     exists = sh('gh', 'release', 'view', tag, '-R', REPO, check=False) == 0
+    snap = snapshot(art)
     old_assets = []
     old = {'images': {}}
     old_sums = {}
@@ -72,6 +106,7 @@ def main():
     if exists:
         info = json.loads(sh('gh', 'release', 'view', tag, '-R', REPO, '--json', 'assets', capture=True))
         old_assets = [a['name'] for a in info['assets']]
+    if exists and not REPLACE:
         for n in ('manifest.json', 'SHA256SUMS'):
             if n in old_assets:
                 sh('gh', 'release', 'download', tag, '-R', REPO, '-p', n, '-D', dl, '--clobber')
@@ -82,6 +117,8 @@ def main():
                 h, n = line.split()
                 old_sums[n.lstrip('*')] = h
 
+    if snap is None:
+        snap = old.get('alpine_snapshot')
     images = dict(old.get('images', {}))
     batches = sorted({s['batch'] for s in new.values()})
     upload, delete = [], []
@@ -90,7 +127,7 @@ def main():
         os.makedirs(d, exist_ok=True)
         base = f'aojit-{abi}-{b}-S.tar.zst'
         parts = sorted(a for a in old_assets if a == base or a.startswith(base + '.part'))
-        if parts:   # overlay on what the release already has for this batch
+        if parts and not REPLACE:   # overlay on what the release already has for this batch
             for p in parts:
                 sh('gh', 'release', 'download', tag, '-R', REPO, '-p', p, '-D', dl, '--clobber')
             with open(os.path.join(work, 'old.tar.zst'), 'wb') as out:
@@ -130,7 +167,7 @@ def main():
                             commit=os.environ.get('GITHUB_SHA'))
     missing = sorted(n for n in M['images'] if n not in images)
     manifest = {
-        'abi': abi, 'tag': tag, 'ish': M['ish'], 'alpine': M['alpine'], 'updated_at': now,
+        'abi': abi, 'tag': tag, 'ish': M['ish'], 'alpine': M['alpine'], 'alpine_snapshot': snap, 'updated_at': now,
         'complete': not missing, 'missing': missing,
         'assets': {b: f'aojit-{abi}-{b}-S.tar.zst' for b in sorted({i['batch'] for i in images.values()})},
         'images': dict(sorted(images.items())),
@@ -147,9 +184,14 @@ def main():
         for n in sorted(sums):
             f.write(f'{sums[n]}  {n}\n')
     upload.append(spath)
+    if REPLACE:   # drop every old asset this run does not re-upload (e.g. a batch with no image left)
+        names = {os.path.basename(p) for p in upload}
+        delete = sorted(set(delete) | {a for a in old_assets if a not in names})
 
     lines = [f'AOJIT 镜像，abi `{abi}`，录制自 [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64) '
-             f'`{M["ish"]["commit"][:12]}`，Alpine {M["alpine"]["branch"]} aarch64。',
+             f'`{M["ish"]["commit"][:12]}`，Alpine {M["alpine"]["branch"]} aarch64'
+             + (f'（rootfs 于 {snap["date"]} apk upgrade 到当日仓库版本：'
+                + '、'.join(f'{n} {v}' for n, v in snap['core'].items() if n in CORE[:5]) + '）' if snap else '') + '。',
              '', f'状态：{"完整" if not missing else "未完成（预发布）"}；已有 {len(images)} 个镜像，'
              f'缺 {len(missing)} 个。用法见仓库 aojit/README.md。', '',
              '| 镜像 | 批次 | 包 | 翻译数 | .S 大小 | build-id |', '|---|---|---|---:|---:|---|']

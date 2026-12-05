@@ -20,6 +20,10 @@ on:
         description: 'Create / update the release aojit-<abi>'
         type: boolean
         default: true
+      replace:
+        description: 'Replace the release contents with this run only (drop old images / tarballs / manifest)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -146,4 +150,5 @@ jobs:
       - name: Publish the release aojit-<abi>
         env:
           GH_TOKEN: ${{ github.token }}
+          REPLACE: ${{ inputs.replace }}
         run: python3 aojit/scripts/publish.py artifacts pubwork

@@ -4,9 +4,10 @@
   "group: one job, one copy of the app rootfs with the group apk packages added; setup runs once in the guest.",
   "module: ISH_JIT_RECORD_MOD (substring of the module path, must match exactly one ELF module).",
   "workload: guest path under /tmp/aojit (aojit/workloads); ok: markers the dry run must print; min: translation floor.",
-  "bundled: module ships in the app rootfs; its version must not change after apk add.",
+  "bundled: module ships in the app rootfs; recorded at the current Alpine v3.21 repo version (the rootfs is fully upgraded first); its version must not change after apk add.",
   "Skipped: frida*, class-dump, ldid (own builds), ca-certificates, py3-pip, py3-setuptools, musl-dev, python3-dev (no ELF worth an image),",
   "sqlmap/nikto (scripts; perl covers nikto), gobuster/hashcat (not in Alpine 3.21 main/community), sqlite3 CLI (thin; libsqlite3 has an image).",
+  "readline and bash: dropped (their recordings hang > 1800 s on the CLI ish); the term group keeps bash only as a driver for the ncurses workload.",
   "min of core images: about 75% of the first GitHub recording (run 47500514631, 2026-12-05)."
  ],
  "ish": {
@@ -16,7 +17,8 @@
  "alpine": {
   "branch": "3.21",
   "release": "3.21.0",
-  "arch": "aarch64"
+  "arch": "aarch64",
+  "upgrade": "apk update && apk upgrade --available on the app rootfs before every group"
  },
  "batches": [
   "core",
@@ -342,14 +344,6 @@
    "ok": "gmp-train-ok",
    "min": 200
   },
-  "readline": {
-   "group": "term",
-   "pkg": "readline",
-   "module": "libreadline.so",
-   "workload": "core/term_train.sh",
-   "ok": "term-train-ok",
-   "min": 2680
-  },
   "ncurses": {
    "group": "term",
    "pkg": "libncursesw",
@@ -357,14 +351,6 @@
    "workload": "core/term_train.sh",
    "ok": "term-train-ok",
    "min": 300
-  },
-  "bash": {
-   "group": "term",
-   "pkg": "bash",
-   "module": "/bin/bash",
-   "workload": "core/bash_train.sh",
-   "ok": "bash-train-ok",
-   "min": 2000
   },
   "libcurl": {
    "group": "net",

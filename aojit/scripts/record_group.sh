@@ -11,7 +11,8 @@
 #
 # Gates per image:
 #   * the recorder's abi is read from /proc/ish/jit and must match the image header;
-#   * bundled-rootfs modules ("bundled": true) keep the base rootfs version after apk add;
+#   * the rootfs is first upgraded to the current repo (apk upgrade --available; nothing older left);
+#   * bundled-rootfs modules ("bundled": true) keep the upgraded base version after apk add;
 #   * a dry run of the workload prints every ok marker and no FAIL;
 #   * the recording run prints no FAIL and has at least "min" translations;
 #   * the recorded module is owned by the declared package (apk info -W);
@@ -40,10 +41,35 @@ ABI=$(g 'grep -o "abi [0-9a-f]*" /proc/ish/jit' | awk '/^abi /{print $2}' | head
 [ -n "$ABI" ] || { g 'cat /proc/ish/jit; uname -a'; die "could not read the recorder's abi"; }
 echo "recorder abi $ABI"; echo "$ABI" > "$OUT/abi.txt"
 g 'cat /proc/ish/jit' > "$OUT/proc-ish-jit.txt"
+g 'apk info -v 2>/dev/null | sort' > "$OUT/apk-minirootfs.txt"
+g "printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > /etc/resolv.conf"
+
+# Upgrade the whole rootfs to the current Alpine v3.21 repo first. Any apk add on a device upgrades
+# musl / busybox / openssl too, and Alpine keeps only the latest revision, so images of the
+# minirootfs revisions would never match a user's libraries. Every image, bundled ones included,
+# is recorded against the repo of the day (alpine_snapshot in manifest.json).
+step "⬆️  apk update && apk upgrade --available"
+for try in 1 2 3; do
+    g "apk update > /tmp/apk-update.log 2>&1; apk upgrade --available --no-progress > /tmp/apk-upgrade.log 2>&1; echo upgrade-rc=\$?;
+       cat /tmp/apk-update.log; tail -8 /tmp/apk-upgrade.log" | tee "$WORK/upgrade.out"
+    grep -q 'upgrade-rc=0' "$WORK/upgrade.out" && break
+    [ $try = 3 ] && die "apk upgrade --available failed"
+    sleep 20
+done
+cp "$WORK/upgrade.out" "$OUT/apk-upgrade.log"
+STALE=$(g "apk version -l '<' 2>/dev/null" | grep '<' || true)
+[ -z "$STALE" ] || { echo "$STALE"; die "rootfs still has packages older than the repo after apk upgrade"; }
 g 'apk info -v 2>/dev/null | sort' > "$OUT/apk-base.txt"
+python3 - "$OUT/apk-base.txt" "$WORK/upgrade.out" "$OUT/snapshot.json" "$GROUP" <<'PY'
+import json, re, sys, time
+base = [l.strip() for l in open(sys.argv[1]) if l.strip()]
+repos = sorted({l.strip() for l in open(sys.argv[2]) if re.match(r'^v\d+\.\d+.*\[', l.strip())})
+json.dump({'group': sys.argv[4], 'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+           'repositories': repos, 'packages': base}, open(sys.argv[3], 'w'), indent=1)
+PY
+echo "base after upgrade: $(grep -E '^(musl|busybox|libcrypto3|libssl3|zlib)-[0-9]' "$OUT/apk-base.txt" | tr '\n' ' ')"
 
 step "📥 apk add $APK"
-g "printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > /etc/resolv.conf"
 for try in 1 2 3; do
     g "apk update >/dev/null 2>&1; apk add --no-progress $APK > /tmp/apk.log 2>&1; echo apk-rc=\$?; tail -5 /tmp/apk.log" | tee "$WORK/apk.out"
     grep -q 'apk-rc=0' "$WORK/apk.out" && break
