@@ -126,7 +126,7 @@
   },
   "netsec": {
    "batch": "tools",
-   "apk": "netcat-openbsd nmap-ncat tcpdump nmap python3",
+   "apk": "netcat-openbsd nmap-ncat tcpdump nmap nmap-nselibs nmap-scripts python3",
    "setup": "",
    "certs": false
   },
