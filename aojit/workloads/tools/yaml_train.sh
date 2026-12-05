@@ -13,7 +13,7 @@ s = yaml.dump(big, Dumper=CDumper, default_flow_style=False, allow_unicode=True)
 assert len(yaml.load(s, Loader=CLoader)) == 20000
 docs = list(yaml.load_all('---\na: 1\n---\nb: [1, 2]\n---\nc: &x {k: v}\nd: *x\n' * 500, Loader=CSafeLoader))
 assert len(docs) == 1500
-for ev in yaml.parse(s[:200000], Loader=CSafeLoader): pass
+for ev in yaml.parse(yaml.dump(big[:2000], Dumper=CDumper, allow_unicode=True), Loader=CSafeLoader): pass
 try:
     yaml.load('a: [1, 2\nb: 3', Loader=CSafeLoader); raise SystemExit('FAIL yaml: bad yaml accepted')
 except yaml.YAMLError: pass
