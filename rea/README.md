@@ -94,17 +94,16 @@ sh install.sh --bundle rea-ish-7.0.0-ish.1-alpine3.21-aarch64.tar.zst
 
 工作流：[`.github/workflows/rea-build.yml`](../.github/workflows/rea-build.yml)。`rea/**` 或工作流文件改动推到 main 时自动构建；手动触发（`workflow_dispatch`，输入 `release` 默认 false）或推送 tag `rea-v*` 时另外发布 Release。
 
-1. `scripts/build-package.sh`（`alpine:3.21` 容器）：浅克隆上游 tag 并校验提交 → 打补丁、覆盖 overlay → `npm ci`、编译 TypeScript、生成技能元数据 → 去掉 bundleDependencies / shrinkwrap 和 npm `frida` → `npm pack` 得到 `rea-agents-7.0.0-ish.1.tgz`。
-2. `scripts/bundle-alpine.sh`：装进 `/opt/rea-ish`（依赖按 musl 解析）、从源码编 node-pty、用 frida-shim 替换 `frida` 模块、写 `BUILD-INFO.json`，打成 `rea-ish-7.0.0-ish.1-alpine3.21-aarch64.tar.zst`（解压到 `/`）。
+1. `scripts/build-package.sh`（runner 本机，Node 24.22.1 = 上游 `.nvmrc`；上游源码构建脚本要求这个版本，Alpine 3.21 的 Node 22 不行，产物是纯 JS）：浅克隆上游 tag 并校验提交 → 打补丁、覆盖 overlay → `npm ci`、编译 TypeScript、生成技能元数据 → 去掉 bundleDependencies / shrinkwrap 和 npm `frida` → `npm pack` 得到 `rea-agents-7.0.0-ish.1.tgz`。
+2. `scripts/bundle-alpine.sh`（`alpine:3.21` 容器）：装进 `/opt/rea-ish`（依赖按 musl 解析）、从源码编 node-pty、用 frida-shim 替换 `frida` 模块、写 `BUILD-INFO.json`，打成 `rea-ish-7.0.0-ish.1-alpine3.21-aarch64.tar.zst`（解压到 `/`）。
 3. `scripts/test-alpine.sh`（**全新** `alpine:3.21` 容器）：按用户流程 `install.sh --bundle` 安装 → doctor → gcc 编测试 ELF → stdio MCP 冒烟（含隐藏工具检查）→ CLI 反编译 → frida-shim（mock）→ Frida 走 REA MCP（mock）→ HTTP MCP。
 4. 上传 artifact；发布时生成 `SHA256SUMS` 并上传到 Release。
 
-本地（Alpine 3.21 aarch64，root）：
+本地：第 1 步在任意 Linux 上用 Node 24.22.1 执行，第 2、3 步在 Alpine 3.21 aarch64（root）中执行：
 
 ```sh
-apk add git nodejs npm
-OUT=$PWD/out sh rea/scripts/build-package.sh
-OUT=$PWD/out sh rea/scripts/bundle-alpine.sh out/rea-agents-7.0.0-ish.1.tgz
+OUT=$PWD/out sh rea/scripts/build-package.sh                                   # Node 24.22.1
+OUT=$PWD/out sh rea/scripts/bundle-alpine.sh out/rea-agents-7.0.0-ish.1.tgz   # Alpine 3.21
 OUT=$PWD/out sh rea/scripts/test-alpine.sh out/rea-ish-7.0.0-ish.1-alpine3.21-aarch64.tar.zst
 ```
 

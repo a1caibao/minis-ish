@@ -26,6 +26,10 @@ concurrency:
   group: rea-build-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
@@ -42,19 +46,26 @@ jobs:
           echo "upstream=$REA_UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$REA_UPSTREAM_COMMIT" >> "$GITHUB_OUTPUT"
 
-      - name: Build package + offline bundle in alpine:3.21 (musl, arm64)
+      # REA's source build (TypeScript compile, skill metadata) requires the
+      # Node release pinned in upstream .nvmrc; the npm pack output is pure JS.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+
+      - name: Build the patched npm package (upstream + rea/patches + rea/overlay)
         run: |
-          mkdir -p out/rea
+          node -v; npm -v
+          WORK=$PWD/work/rea OUT=$PWD/out/rea sh rea/scripts/build-package.sh 2>&1 | tee build.log
+
+      - name: Offline bundle in alpine:3.21 (musl deps, node-pty from source)
+        run: |
           docker run --rm --platform linux/arm64 \
             -v "$GITHUB_WORKSPACE:/w" -w /w \
-            -e GITHUB_SHA -e WORK=/w/work/rea -e OUT=/w/out/rea \
+            -e GITHUB_SHA -e OUT=/w/out/rea \
             alpine:3.21 sh -euc '
-              apk add --no-cache git nodejs npm >/dev/null
-              node -v; npm -v
-              sh rea/scripts/build-package.sh
               sh rea/scripts/bundle-alpine.sh "out/rea/rea-agents-${{ steps.v.outputs.version }}.tgz"
-            ' 2>&1 | tee build.log
-          sudo chown -R "$(id -u):$(id -g)" out work
+            ' 2>&1 | tee -a build.log
+          sudo chown -R "$(id -u):$(id -g)" out
           ls -la out/rea
 
       - name: Test the bundle in a fresh alpine:3.21
