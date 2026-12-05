@@ -4,7 +4,7 @@
 # (scripts/install.sh --bundle), then check doctor, MCP startup + tools/list,
 # hidden tools, the radare2 engine on a gcc-built ELF, the frida shim
 # (offline), and MCP over local HTTP. Writes $OUT/rea-ish-smoke.txt.
-# usage: test-alpine.sh <rea-ish-...tar.zst>
+# usage: [REA_ISH_INSTALL_ARGS=--with-frida] test-alpine.sh <rea-ish-...tar.zst>
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BUNDLE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -13,8 +13,11 @@ LOG=$OUT/rea-ish-smoke.txt
 : > "$LOG"
 say() { echo "$*" | tee -a "$LOG"; }
 fail() { say "FAIL: $*"; exit 1; }
+# run a test command, append its output to the log, fail on a non-zero exit
+check() { name=$1; shift; rc=0; "$@" > "$T/check.out" 2>&1 || rc=$?; cat "$T/check.out" | tee -a "$LOG"; [ "$rc" = 0 ] || fail "$name (exit $rc)"; }
 
-sh "$HERE/scripts/install.sh" --bundle "$BUNDLE" --yes
+# REA_ISH_INSTALL_ARGS: extra install.sh options, e.g. --with-frida
+sh "$HERE/scripts/install.sh" --bundle "$BUNDLE" --yes ${REA_ISH_INSTALL_ARGS:-}
 command -v rea-ish >/dev/null || fail "rea-ish not on PATH"
 PKG=/opt/rea-ish/lib/node_modules/rea-agents
 T=$(mktemp -d)
@@ -52,6 +55,10 @@ say "advertised tools: $listed"
 leaked=$(jq -r --arg h "$(rea-ish --ish-env | sed -n 's/^REA_MCP_HIDDEN_TOOLS=\([^ ]*\).*/\1/p')" '($h | split(",")) as $hidden | [.tools[] | select(. as $t | $hidden | index($t))] | join(",")' "$T/smoke.json")
 [ -z "$leaked" ] || fail "hidden tools advertised: $leaked"
 say "hidden tools absent from tools/list: ok"
+if ! python3 -P -c 'import importlib.util,sys; s=importlib.util.find_spec("frida"); sys.exit(0 if s and s.origin else 1)' 2>/dev/null; then
+  jq -e '.tools | index("list_frida_devices") | not' "$T/smoke.json" >/dev/null || fail "frida tools advertised without the frida Python client"
+  say "frida tools hidden (no frida Python client): ok"
+fi
 jq -r '.tools | join(" ")' "$T/smoke.json" > "$OUT/rea-ish-tools.txt"
 
 say "== CLI one-shot through radare2"
@@ -59,15 +66,15 @@ rea-ish decompile "$T/hello" check --json | jq -r '.normalized_result // .result
 rea-ish function "$T/hello" main --json | jq -c '{provider, upstream: .raw_result.upstream, callees: .normalized_result.callees}' | head -c 800 | tee -a "$LOG"; echo | tee -a "$LOG"
 
 say "== frida shim (offline, fake frida 16.1.4 API)"
-node "$PKG/ish/tests/frida-shim.test.mjs" "$PKG/node_modules/frida" | tee -a "$LOG"
-if python3 -c 'import frida' 2>/dev/null; then
-  REA_FRIDA_TEST_REAL=1 node "$PKG/ish/tests/frida-shim.test.mjs" "$PKG/node_modules/frida" | tee -a "$LOG"
+check "frida shim (fake)" node "$PKG/ish/tests/frida-shim.test.mjs" "$PKG/node_modules/frida"
+if python3 -P -c 'import importlib.util,sys; s=importlib.util.find_spec("frida"); sys.exit(0 if s and s.origin else 1)' 2>/dev/null; then
+  check "frida shim (real)" env REA_FRIDA_TEST_REAL=1 node "$PKG/ish/tests/frida-shim.test.mjs" "$PKG/node_modules/frida"
 else
   say "real frida python module not installed: real import test skipped"
 fi
 say "== frida through REA MCP (fake frida, remote 127.0.0.1:27042)"
-PYTHONPATH="$PKG/ish/tests/fake_frida" REA_FRIDA_REMOTE=127.0.0.1:27042 REA_MCP_HIDDEN_TOOLS="$(sed -n '/^[^#]/p' "$PKG/ish/hidden-tools.txt" | tr -s ' \n' ',,' | sed 's/^,//;s/,$//')" \
-  node "$PKG/ish/tests/frida-mcp.test.mjs" "rea-ish mcp" | tee -a "$LOG"
+check "frida MCP (fake)" env PYTHONPATH="$PKG/ish/tests/fake_frida" REA_FRIDA_REMOTE=127.0.0.1:27042 REA_MCP_HIDDEN_TOOLS="$(sed -n '/^[^#]/p' "$PKG/ish/hidden-tools.txt" | tr -s ' \n' ',,' | sed 's/^,//;s/,$//')" \
+  node "$PKG/ish/tests/frida-mcp.test.mjs" "rea-ish mcp"
 
 say "== MCP over local HTTP"
 rea-ish mcp --http --port 18765 2> "$T/http.log" &
@@ -80,7 +87,7 @@ done
 [ -n "$ok" ] || { cat "$T/http.log"; fail "HTTP listener did not start"; }
 url=$(grep -o '"url":"[^"]*"' "$T/http.log" | head -1 | cut -d'"' -f4)
 say "listening: $url"
-node "$PKG/ish/tests/mcp-http.test.mjs" "$url" | tee -a "$LOG"
+check "MCP over HTTP" node "$PKG/ish/tests/mcp-http.test.mjs" "$url"
 kill "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 say "ALL REA-ISH CHECKS PASSED"

@@ -87,7 +87,7 @@ if [ -z "${REA_MCP_HIDDEN_TOOLS+set}" ]; then
   have yara || [ -n "${REA_YARA_COMMAND:-}" ] || group "inspect_yara_matches"
   have objdump || [ -n "${REA_OBJDUMP_COMMAND:-}" ] || group "inspect_with_objdump"
   [ -n "$REA_RIZIN_COMMAND" ] || group "execute_rizin_command"
-  if ! "$REA_FRIDA_PYTHON" -c 'import importlib.util,sys; sys.exit(0 if importlib.util.find_spec("frida") else 1)' 2>/dev/null; then
+  if ! "$REA_FRIDA_PYTHON" -P -c 'import importlib.util,sys; s=importlib.util.find_spec("frida"); sys.exit(0 if s and s.origin else 1)' 2>/dev/null; then
     group "list_frida_devices list_frida_processes start_frida_session load_frida_script resume_frida_session unload_frida_script frida_session_status close_frida_session instrument_with_frida"
   fi
   REA_MCP_HIDDEN_TOOLS=$hidden

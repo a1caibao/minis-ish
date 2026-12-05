@@ -80,7 +80,7 @@ mkdir -p /usr/local/bin
 ln -sf /opt/rea-ish/bin/rea-ish /usr/local/bin/rea-ish
 
 if [ -n "$with_frida" ]; then
-  if python3 -c 'import frida, sys; sys.exit(0 if frida.__version__.startswith("16.1.4") else 1)' 2>/dev/null; then
+  if python3 -P -c 'import frida, sys; sys.exit(0 if frida.__version__.startswith("16.1.4") else 1)' 2>/dev/null; then
     say "frida 16.1.4 Python bindings already installed"
   else
     say "fetch Frida 16.1.4 client from release $FRIDA_TAG"
@@ -105,7 +105,7 @@ say "doctor:"
 if rea-ish doctor --json > "$tmp/doctor.json" 2>/dev/null || true; then
   jq -r '"  healthy=\(.healthy)  scope: " + ([.scope_checks[]? // empty | "\(.name)=\(if .ok then "ok" else "FAIL" end)"] | join(" "))' "$tmp/doctor.json" || true
 fi
-if ! python3 -c 'import importlib.util,sys; sys.exit(0 if importlib.util.find_spec("frida") else 1)' 2>/dev/null; then
+if ! python3 -P -c 'import importlib.util,sys; s=importlib.util.find_spec("frida"); sys.exit(0 if s and s.origin else 1)' 2>/dev/null; then
   say "Frida tools are hidden until the frida 16.1.4 Python client is installed (sh install.sh --with-frida)."
 fi
 cat <<EOF

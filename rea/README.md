@@ -96,7 +96,7 @@ sh install.sh --bundle rea-ish-7.0.0-ish.1-alpine3.21-aarch64.tar.zst
 
 1. `scripts/build-package.sh`（runner 本机，Node 24.22.1 = 上游 `.nvmrc`；上游源码构建脚本要求这个版本，Alpine 3.21 的 Node 22 不行，产物是纯 JS）：浅克隆上游 tag 并校验提交 → 打补丁、覆盖 overlay → `npm ci`、编译 TypeScript、生成技能元数据 → 去掉 bundleDependencies / shrinkwrap 和 npm `frida` → `npm pack` 得到 `rea-agents-7.0.0-ish.1.tgz`。
 2. `scripts/bundle-alpine.sh`（`alpine:3.21` 容器）：装进 `/opt/rea-ish`（依赖按 musl 解析）、从源码编 node-pty、用 frida-shim 替换 `frida` 模块、写 `BUILD-INFO.json`，打成 `rea-ish-7.0.0-ish.1-alpine3.21-aarch64.tar.zst`（解压到 `/`）。
-3. `scripts/test-alpine.sh`（**全新** `alpine:3.21` 容器）：按用户流程 `install.sh --bundle` 安装 → doctor → gcc 编测试 ELF → stdio MCP 冒烟（含隐藏工具检查）→ CLI 反编译 → frida-shim（mock）→ Frida 走 REA MCP（mock）→ HTTP MCP。
+3. `scripts/test-alpine.sh`（**全新** `alpine:3.21` 容器）：按用户流程 `install.sh --bundle` 安装 → doctor → gcc 编测试 ELF → stdio MCP 冒烟（含隐藏工具检查）→ CLI 反编译 → frida-shim（mock）→ Frida 走 REA MCP（mock）→ HTTP MCP。随后在另一个全新容器里用 `install.sh --with-frida`（真实下载 `frida-v16.1.4` 的 ZIP）再跑一遍，确认 Frida 客户端能被 shim 加载、Frida 工具出现。
 4. 上传 artifact；发布时生成 `SHA256SUMS` 并上传到 Release。
 
 本地：第 1 步在任意 Linux 上用 Node 24.22.1 执行，第 2、3 步在 Alpine 3.21 aarch64（root）中执行：

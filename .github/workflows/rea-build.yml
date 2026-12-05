@@ -72,12 +72,23 @@ jobs:
         run: |
           mkdir -p out/test
           docker run --rm --platform linux/arm64 \
-            -v "$GITHUB_WORKSPACE:/w" -w /w -e OUT=/w/out/test \
+            -v "$GITHUB_WORKSPACE:/w" -w /root -e OUT=/w/out/test \
             alpine:3.21 sh -euc '
               apk add --no-cache curl >/dev/null
-              sh rea/scripts/test-alpine.sh "out/rea/rea-ish-${{ steps.v.outputs.version }}-alpine3.21-aarch64.tar.zst"
+              sh /w/rea/scripts/test-alpine.sh "/w/out/rea/rea-ish-${{ steps.v.outputs.version }}-alpine3.21-aarch64.tar.zst"
             ' 2>&1 | tee test.log
           grep -q '^ALL REA-ISH CHECKS PASSED$' test.log
+
+      - name: Test again with Frida 16.1.4 (install.sh --with-frida, release frida-v16.1.4)
+        run: |
+          mkdir -p out/test-frida
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/w" -w /root -e OUT=/w/out/test-frida -e REA_ISH_INSTALL_ARGS=--with-frida \
+            alpine:3.21 sh -euc '
+              apk add --no-cache curl >/dev/null
+              sh /w/rea/scripts/test-alpine.sh "/w/out/rea/rea-ish-${{ steps.v.outputs.version }}-alpine3.21-aarch64.tar.zst"
+            ' 2>&1 | tee test-frida.log
+          grep -q '^ALL REA-ISH CHECKS PASSED$' test-frida.log
           sudo chown -R "$(id -u):$(id -g)" out
 
       - name: Collect dist
@@ -99,8 +110,9 @@ jobs:
             dist/
             build.log
             test.log
-            out/test/rea-ish-smoke.txt
-            out/test/rea-ish-tools.txt
+            test-frida.log
+            out/test/
+            out/test-frida/
           if-no-files-found: warn
 
       - name: Publish Release
@@ -116,12 +128,13 @@ jobs:
             exit 1
           fi
           tools=$(wc -w < out/test/rea-ish-tools.txt 2>/dev/null || echo "?")
+          tools_frida=$(wc -w < out/test-frida/rea-ish-tools.txt 2>/dev/null || echo "?")
           {
             echo "REA（rea-agents）${{ steps.v.outputs.upstream }} 的 Minis Root / iSH 适配版（Alpine 3.21 aarch64，musl），作为 MCP 服务器给 Minis 使用。说明见 [rea/README.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/rea/README.md)。"
             echo
             echo "- 静态分析：radare2（通过 ida-pro-mcp 协议接入 REA 的 IDA provider）；动态：Frida 16.1.4（\`sh install.sh --with-frida\`，需手机 frida-server 16.1.4）"
             echo "- 安装：\`sh install.sh\`（在线）或 \`sh install.sh --bundle rea-ish-$V-alpine3.21-aarch64.tar.zst\`（离线）"
-            echo "- CI 冒烟测试通过，stdio MCP 列出 $tools 个工具（未装 Frida 客户端）。尚未在真机 iSH 上测试。"
+            echo "- CI 冒烟测试通过，stdio MCP 列出 $tools 个工具（未装 Frida 客户端）/ $tools_frida 个（装了 Frida 16.1.4 客户端）；Frida 只对 mock 测试过。尚未在真机 iSH 上测试。"
             echo "- 上游：[morluto/rea](https://github.com/morluto/rea) \`${{ steps.v.outputs.upstream }}\`（\`${{ steps.v.outputs.commit }}\`），MIT"
             echo "- 构建：run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})，源码 \`rea/\` @ \`${GITHUB_SHA}\`"
             echo
