@@ -1,0 +1,101 @@
+name: frida-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      frida_version:
+        description: Frida 版本（frida/frida tag）
+        default: "16.1.4"
+        required: true
+      tools_version:
+        description: frida-tools 版本
+        default: "12.2.1"
+        required: true
+      release:
+        description: 成功后发布 Release（tag frida-v<frida_version>）
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: frida-build-${{ inputs.frida_version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    env:
+      FRIDA_VERSION: ${{ inputs.frida_version }}
+      TOOLS_VERSION: ${{ inputs.tools_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build in alpine:3.21 (musl, arm64)
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/w" \
+            -e FRIDA_VERSION -e TOOLS_VERSION \
+            alpine:3.21 sh /w/frida/scripts/build-in-alpine.sh
+
+      - name: Package ZIP + deploy doc
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" frida-out
+          python3 frida/scripts/package.py "$GITHUB_WORKSPACE" "$GITHUB_RUN_ID"
+          ls -la frida-out/dist
+
+      - name: Verify in fresh alpine:3.21 (full deploy flow from the doc)
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/w:ro" \
+            alpine:3.21 sh /w/frida/scripts/verify-fresh-alpine.sh /w/frida-out/dist "$FRIDA_VERSION" \
+            2>&1 | tee frida-out/verify-fresh.log
+          grep -q '^VERIFY_OK$' frida-out/verify-fresh.log
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frida-${{ inputs.frida_version }}-ish-musl-aarch64
+          path: |
+            frida-out/dist/*.zip
+            frida-out/dist/*.sha256
+            frida-out/dist/*.md
+            frida-out/dist/summary.json
+            frida-out/logs/
+            frida-out/verify-fresh.log
+            frida-out/build-info.env
+          if-no-files-found: warn
+
+      - name: Release notes
+        if: inputs.release
+        run: |
+          S=$(cut -d' ' -f1 frida-out/dist/*.zip.sha256)
+          {
+            echo "Frida ${FRIDA_VERSION} 客户端（Python 绑定 + frida-tools ${TOOLS_VERSION}），musl aarch64，供 Minis Root / iSH Alpine 3.21（CPython 3.12）离线全局安装。"
+            echo
+            echo "**客户端 ${FRIDA_VERSION} 必须配合手机上的 frida-server ${FRIDA_VERSION}。**"
+            echo
+            echo "- ZIP SHA256: \`$S\`"
+            echo "- 安装方法：按 \`frida-${FRIDA_VERSION}-minis-global-deploy.md\` 第 5 节执行"
+            echo "- 构建：run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})，源码 \`frida/\`"
+            echo
+            echo '```'
+            python3 -c "import json;d=json.load(open('frida-out/dist/summary.json'));[print(w['file'],w['size']) for w in d['wheels']]"
+            echo '```'
+          } > frida-out/release-notes.md
+
+      - name: Publish Release
+        if: inputs.release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: frida-v${{ inputs.frida_version }}
+          target_commitish: ${{ github.sha }}
+          name: Frida ${{ inputs.frida_version }} (ish musl aarch64)
+          body_path: frida-out/release-notes.md
+          files: |
+            frida-out/dist/frida-${{ inputs.frida_version }}-ish-musl-aarch64-global.zip
+            frida-out/dist/frida-${{ inputs.frida_version }}-ish-musl-aarch64-global.zip.sha256
+            frida-out/dist/frida-${{ inputs.frida_version }}-minis-global-deploy.md
