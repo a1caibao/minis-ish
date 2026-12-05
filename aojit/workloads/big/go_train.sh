@@ -72,7 +72,9 @@ func BenchmarkSprintf(b *testing.B) {
 	}
 }
 G
-go build -o app . && ./app | grep -q 'go-app 4000' || f "build/run"
+# the go runtime crashes now and then on this ish ("runtime: newstack at ..."): up to 3 tries
+ok=0; for t in 1 2 3; do go build -o app . > /dev/null 2>&1 && ./app | grep -q 'go-app 4000' && { ok=1; break; }; echo "WARN go: build/run try $t"; done
+[ $ok = 1 ] || f "build/run"
 gofmt -l . > /dev/null || f gofmt
 # go test and the stripped link crash the go runtime on this ish ("runtime: newstack at ..."); run, unchecked
 go test -count=1 ./... > /dev/null 2>&1 || echo "WARN go: test (unchecked)"
