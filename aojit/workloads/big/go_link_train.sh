@@ -9,7 +9,7 @@ f() { echo "FAIL go_link: $*"; }
 P=/var/tmp/aojit-golink
 export GOPATH=$P/gopath GOCACHE=$P/cache GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0
 mkdir -p $P/app $P/cache && cd $P/app || exit 1
-go version || f version
+timeout -s KILL 300 go version || f version
 cat > go.mod <<'G'
 module example.com/app
 go 1.23
@@ -60,9 +60,11 @@ func main() {
 	fmt.Fprintln(os.Stdout, "go-app", build, total, len(words))
 }
 G
-# the go runtime crashes now and then on this ish ("runtime: newstack at ..."): up to 3 tries each
-gb() { for t in 1 2 3; do go build "$@" > /dev/null 2>&1 && return 0; echo "WARN go_link: build try $t ($*)"; done; return 1; }
-gb -o app0 . && ./app0 | grep -q 'go-app dev 800' || f "build/run"
+# the go runtime crashes now and then on this ish ("runtime: newstack at ..."), and a go build once
+# hung for 25 minutes: every go command runs under a time limit, builds get up to 3 tries each
+T="timeout -s KILL"
+gb() { for t in 1 2 3; do $T 1200 go build "$@" > /dev/null 2>&1 && return 0; echo "WARN go_link: build try $t ($*)"; done; return 1; }
+gb -o app0 . && $T 120 ./app0 | grep -q 'go-app dev 800' || f "build/run"
 n=0
 for i in 1 2 3 4; do
     rm -f app$i
@@ -70,7 +72,7 @@ for i in 1 2 3 4; do
 done
 gb -ldflags='-s -w -X main.build=rel' -o apprel . && n=$((n + 1))
 [ $n -ge 3 ] || f "only $n of 5 links"
-[ -x app1 ] && ./app1 | grep -q 'go-app b1' || echo "WARN go_link: app1 did not run"
-go tool nm app0 > /dev/null 2>&1 || echo "WARN go_link: nm"
+[ -x app1 ] && $T 120 ./app1 | grep -q 'go-app b1' || echo "WARN go_link: app1 did not run"
+$T 300 go tool nm app0 > /dev/null 2>&1 || echo "WARN go_link: nm"
 rm -f app0 app1 app2 app3 app4 apprel
 echo go-link-train-ok
