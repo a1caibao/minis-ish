@@ -28,7 +28,7 @@ npm --version
 git config --global advice.detachedHead false
 git config --global --add safe.directory '*'
 
-cd /src
+mkdir -p /src && cd /src
 if [ ! -d frida ]; then
     git clone --depth 1 --branch "$FRIDA_VERSION" https://github.com/frida/frida.git frida
 fi
