@@ -1,0 +1,28 @@
+rea-ish — REA for Minis' ish (Alpine 3.21 aarch64, musl)
+
+This directory (rea/ of https://github.com/doimty/minis-ish) is licensed under
+the MIT License (rea/LICENSE), separately from the GPL-3.0 that covers the rest
+of the minis-ish repository.
+
+It builds a modified distribution of REA ("rea-agents"):
+  Upstream:  https://github.com/morluto/rea
+  Tag:       rea-agents-7.0.0 (commit fc6867c5145d81031fe7637a56b75e4b720f20c9)
+  License:   MIT, Copyright (c) 2026 morluto
+The upstream source is not vendored here; it is fetched at build time and
+modified only by rea/patches/*.patch and the files under rea/overlay/.
+Every build artifact keeps upstream's LICENSE, THIRD_PARTY_NOTICES.md,
+DISCLAIMER.md and licenses/ directory unchanged.
+
+Modifications (2026, doimty):
+  - patches/0001: Alpine Linux accepted as a REA host; REA_MCP_HIDDEN_TOOLS
+    hides individual tools from tools/list.
+  - overlay/ish/r2-ida-mcp: radare2 engine served through REA's IDA
+    "database supervisor" provider profile.
+  - overlay/ish/frida-shim: `frida` module shim backed by the frida 16.1.4
+    Python bindings.
+  - overlay/ish/bin/rea-ish, hidden-tools.txt, tests/: launcher, tool
+    filtering and tests for the ish profile.
+
+Third-party programs used at run time but not distributed by this directory:
+  radare2 (LGPL-3.0), Frida (wxWindows Library Licence 3.1), Node.js (MIT),
+  Python (PSF), installed from Alpine packages or the frida-v16.1.4 release.

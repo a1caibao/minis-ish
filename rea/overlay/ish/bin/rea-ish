@@ -1,0 +1,119 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# rea-ish launcher: runs REA (rea-agents 7.0.0) with the Minis ish profile.
+#
+#   rea-ish mcp                     MCP over stdio (Minis MCP client launches this)
+#   rea-ish mcp --http --port 8765  MCP over local streamable HTTP
+#   rea-ish doctor                  readiness report (profile-aware)
+#   rea-ish <any rea command>       e.g. rea-ish decompile ./a.out main
+#   rea-ish --ish-env               print the effective environment and exit
+#
+# Every default below is only applied when the variable is unset, so a Minis
+# MCP config can override any of them through its "env" block.
+set -eu
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+ISH_DIR=$(cd "$(dirname "$self")/.." && pwd)          # .../rea-agents/ish
+PKG_DIR=$(cd "$ISH_DIR/.." && pwd)                    # .../rea-agents
+REA_JS="$PKG_DIR/scripts/rea.mjs"
+
+: "${REA_ISH_PYTHON:=$(command -v python3 || echo /usr/bin/python3)}"
+: "${REA_ISH_CONFIG_DIR:=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/rea-ish}"
+
+# --- radare2 engine behind REA's IDA "database supervisor" provider ---------
+R2_SERVER="$ISH_DIR/r2-ida-mcp/r2_ida_mcp.py"
+if [ -z "${REA_IDA_MCP_CONFIG:-}" ]; then
+  mkdir -p "$REA_ISH_CONFIG_DIR"
+  REA_IDA_MCP_CONFIG="$REA_ISH_CONFIG_DIR/r2-ida.json"
+  want=$(printf '{"mode":"headless","command":"%s","args":["%s"],"timeoutMs":%s}\n' \
+    "$REA_ISH_PYTHON" "$R2_SERVER" "${REA_ISH_R2_TIMEOUT_MS:-1800000}")
+  if [ ! -f "$REA_IDA_MCP_CONFIG" ] || [ "$(cat "$REA_IDA_MCP_CONFIG")" != "$want" ]; then
+    printf '%s\n' "$want" > "$REA_IDA_MCP_CONFIG.tmp" && mv "$REA_IDA_MCP_CONFIG.tmp" "$REA_IDA_MCP_CONFIG"
+  fi
+fi
+export REA_IDA_MCP_CONFIG
+: "${REA_ANALYSIS_PROVIDER:=ida}"
+: "${R2IDA_MAX_SESSIONS:=1}"
+export REA_ANALYSIS_PROVIDER R2IDA_MAX_SESSIONS
+# Raw radare2 access (execute_rizin_command): segments, bytes, search, patching.
+if [ -z "${REA_RIZIN_COMMAND:-}" ]; then
+  REA_RIZIN_COMMAND=$(command -v radare2 || command -v r2 || true)
+fi
+[ -n "$REA_RIZIN_COMMAND" ] && export REA_RIZIN_COMMAND
+
+# --- Frida: shim -> frida 16.1.4 Python bindings -> frida-server on the phone
+: "${REA_FRIDA_PYTHON:=$REA_ISH_PYTHON}"
+export REA_FRIDA_PYTHON
+[ -n "${REA_FRIDA_REMOTE:-}" ] && export REA_FRIDA_REMOTE
+
+# --- small-memory / slow-CPU defaults ----------------------------------------
+: "${REA_ISH_HEAP_MB:=768}"
+case " ${NODE_OPTIONS:-} " in
+  *max-old-space-size*) ;;
+  *) NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$REA_ISH_HEAP_MB" ;;
+esac
+export NODE_OPTIONS
+: "${UV_THREADPOOL_SIZE:=2}"
+: "${REA_MCP_INITIALIZE_BUDGET_MS:=120000}"
+: "${REA_MCP_TOOLS_LIST_BUDGET_MS:=60000}"
+: "${REA_MCP_FIRST_CATALOG_BUDGET_MS:=180000}"
+: "${REA_MCP_DOCTOR_DEADLINE_MS:=240000}"
+: "${REA_REGEX_WORKER_HEAP_REQUEST_MIB:=64}"
+: "${REA_DEBUGGER_MAX_SESSIONS:=1}"
+: "${REA_LOG_LEVEL:=warn}"
+export UV_THREADPOOL_SIZE REA_MCP_INITIALIZE_BUDGET_MS REA_MCP_TOOLS_LIST_BUDGET_MS \
+  REA_MCP_FIRST_CATALOG_BUDGET_MS REA_MCP_DOCTOR_DEADLINE_MS \
+  REA_REGEX_WORKER_HEAP_REQUEST_MIB REA_DEBUGGER_MAX_SESSIONS REA_LOG_LEVEL
+
+# --- tools that cannot work on ish are not advertised -----------------------
+# Base list: engines/hosts that cannot exist on Minis' ish (Hopper/Ghidra-only
+# document tools the radare2 profile does not declare, macOS-host tools,
+# ptrace debuggers, Cutter GUI, JVM (jadx/apktool/JEB), Chromium/Electron
+# live capture, desktop build computer, x86-64-only and Node 24-only tools).
+# Optional groups are hidden only while their command is missing.
+if [ -z "${REA_MCP_HIDDEN_TOOLS+set}" ]; then
+  hidden=$(grep -v '^#' "$ISH_DIR/hidden-tools.txt" | tr -s ' \n' ',,' | sed 's/^,//;s/,$//')
+  have() { command -v "$1" >/dev/null 2>&1; }
+  group() { hidden="$hidden,$(printf '%s' "$1" | tr ' ' ',')"; }
+  have adb || [ -n "${REA_ADB_PATH:-}" ] || group "inspect_adb_client list_adb_devices inspect_adb_device list_adb_packages pull_adb_package read_adb_logcat inspect_adb_package pull_adb_file push_adb_file capture_adb_screen list_adb_processes list_adb_directory list_adb_features list_adb_services inspect_adb_display inspect_adb_window read_adb_setting collect_adb_bugreport resolve_adb_packages install_adb_package uninstall_adb_package start_adb_app start_adb_activity stop_adb_app"
+  have tshark || [ -n "${REA_TSHARK_COMMAND:-}" ] || group "inspect_packet_fields inspect_pcap_client inspect_pcap_capture"
+  have sigrok-cli || [ -n "${REA_SIGROK_COMMAND:-}" ] || group "inspect_signal_decoders decode_signal_recording"
+  [ -n "${REA_BINWALK_COMMAND:-}" ] || group "inspect_firmware_regions"
+  have wasm-objdump || [ -n "${REA_WABT_BIN_DIRECTORY:-}" ] || group "inspect_wasm_artifact"
+  have yara || [ -n "${REA_YARA_COMMAND:-}" ] || group "inspect_yara_matches"
+  have objdump || [ -n "${REA_OBJDUMP_COMMAND:-}" ] || group "inspect_with_objdump"
+  [ -n "$REA_RIZIN_COMMAND" ] || group "execute_rizin_command"
+  if ! "$REA_FRIDA_PYTHON" -c 'import importlib.util,sys; sys.exit(0 if importlib.util.find_spec("frida") else 1)' 2>/dev/null; then
+    group "list_frida_devices list_frida_processes start_frida_session load_frida_script resume_frida_session unload_frida_script frida_session_status close_frida_session instrument_with_frida"
+  fi
+  REA_MCP_HIDDEN_TOOLS=$hidden
+fi
+export REA_MCP_HIDDEN_TOOLS
+
+if [ "${1:-}" = "--ish-env" ]; then
+  for v in REA_ANALYSIS_PROVIDER REA_IDA_MCP_CONFIG REA_RIZIN_COMMAND REA_FRIDA_PYTHON REA_FRIDA_REMOTE \
+    NODE_OPTIONS UV_THREADPOOL_SIZE REA_MCP_INITIALIZE_BUDGET_MS REA_MCP_TOOLS_LIST_BUDGET_MS \
+    REA_MCP_FIRST_CATALOG_BUDGET_MS REA_MCP_DOCTOR_DEADLINE_MS REA_REGEX_WORKER_HEAP_REQUEST_MIB \
+    REA_DEBUGGER_MAX_SESSIONS R2IDA_MAX_SESSIONS; do
+    eval "printf '%s=%s\n' $v \"\${$v:-}\""
+  done
+  printf 'REA_MCP_HIDDEN_TOOLS=%s (%s tools)\n' "$REA_MCP_HIDDEN_TOOLS" \
+    "$(printf '%s' "$REA_MCP_HIDDEN_TOOLS" | tr ',' '\n' | grep -c .)"
+  exit 0
+fi
+
+# `rea-ish doctor` scopes readiness to what this profile uses: the radare2
+# engine (provider "ida") and the installed REA skill. Explicit scope flags win.
+if [ "${1:-}" = "doctor" ]; then
+  scoped=
+  for arg in "$@"; do
+    case $arg in --provider|--provider=*|--client|--client=*|--skill|--skill=*) scoped=1 ;; esac
+  done
+  [ -n "$scoped" ] || set -- "$@" --provider ida --skill
+fi
+
+exec node "$REA_JS" "$@"

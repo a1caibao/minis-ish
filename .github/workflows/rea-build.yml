@@ -1,0 +1,128 @@
+name: rea-build
+
+# Build rea-ish (REA 7.0.0 for Minis' ish, Alpine 3.21 aarch64 musl) from the
+# pinned upstream source + rea/patches + rea/overlay, test the offline bundle in
+# a fresh alpine:3.21 container, and optionally publish the release
+# rea-v<REA_ISH_VERSION>. See rea/README.md.
+
+on:
+  push:
+    branches: [main]
+    tags: ['rea-v*']
+    paths:
+      - 'rea/**'
+      - '.github/workflows/rea-build.yml'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 成功后发布 Release（tag rea-v<REA_ISH_VERSION>）
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rea-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: |
+          . rea/UPSTREAM
+          echo "version=$REA_ISH_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=rea-v$REA_ISH_VERSION" >> "$GITHUB_OUTPUT"
+          echo "upstream=$REA_UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$REA_UPSTREAM_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Build package + offline bundle in alpine:3.21 (musl, arm64)
+        run: |
+          mkdir -p out/rea
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e GITHUB_SHA -e WORK=/w/work/rea -e OUT=/w/out/rea \
+            alpine:3.21 sh -euc '
+              apk add --no-cache git nodejs npm >/dev/null
+              node -v; npm -v
+              sh rea/scripts/build-package.sh
+              sh rea/scripts/bundle-alpine.sh "out/rea/rea-agents-${{ steps.v.outputs.version }}.tgz"
+            ' 2>&1 | tee build.log
+          sudo chown -R "$(id -u):$(id -g)" out work
+          ls -la out/rea
+
+      - name: Test the bundle in a fresh alpine:3.21
+        run: |
+          mkdir -p out/test
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/w" -w /w -e OUT=/w/out/test \
+            alpine:3.21 sh -euc '
+              apk add --no-cache curl >/dev/null
+              sh rea/scripts/test-alpine.sh "out/rea/rea-ish-${{ steps.v.outputs.version }}-alpine3.21-aarch64.tar.zst"
+            ' 2>&1 | tee test.log
+          grep -q '^ALL REA-ISH CHECKS PASSED$' test.log
+          sudo chown -R "$(id -u):$(id -g)" out
+
+      - name: Collect dist
+        if: always()
+        run: |
+          set -eu
+          mkdir -p dist
+          V=${{ steps.v.outputs.version }}
+          cp "out/rea/rea-ish-$V-alpine3.21-aarch64.tar.zst" "out/rea/rea-agents-$V.tgz" dist/ 2>/dev/null || true
+          cp rea/scripts/install.sh rea/minis/mcp-stdio.json rea/minis/mcp-http.json dist/
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rea-ish-${{ steps.v.outputs.version }}-alpine3.21-aarch64
+          path: |
+            dist/
+            build.log
+            test.log
+            out/test/rea-ish-smoke.txt
+            out/test/rea-ish-tools.txt
+          if-no-files-found: warn
+
+      - name: Publish Release
+        if: (github.event_name == 'workflow_dispatch' && inputs.release) || startsWith(github.ref, 'refs/tags/rea-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          set -eu
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "$TAG" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match rea/UPSTREAM version ($TAG)" >&2
+            exit 1
+          fi
+          tools=$(wc -w < out/test/rea-ish-tools.txt 2>/dev/null || echo "?")
+          {
+            echo "REA（rea-agents）${{ steps.v.outputs.upstream }} 的 Minis Root / iSH 适配版（Alpine 3.21 aarch64，musl），作为 MCP 服务器给 Minis 使用。说明见 [rea/README.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/rea/README.md)。"
+            echo
+            echo "- 静态分析：radare2（通过 ida-pro-mcp 协议接入 REA 的 IDA provider）；动态：Frida 16.1.4（\`sh install.sh --with-frida\`，需手机 frida-server 16.1.4）"
+            echo "- 安装：\`sh install.sh\`（在线）或 \`sh install.sh --bundle rea-ish-$V-alpine3.21-aarch64.tar.zst\`（离线）"
+            echo "- CI 冒烟测试通过，stdio MCP 列出 $tools 个工具（未装 Frida 客户端）。尚未在真机 iSH 上测试。"
+            echo "- 上游：[morluto/rea](https://github.com/morluto/rea) \`${{ steps.v.outputs.upstream }}\`（\`${{ steps.v.outputs.commit }}\`），MIT"
+            echo "- 构建：run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})，源码 \`rea/\` @ \`${GITHUB_SHA}\`"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file release-notes.md
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
+              --title "REA $V (ish Alpine 3.21 aarch64)" --notes-file release-notes.md
+          fi
+          gh release view "$TAG" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'

@@ -1,0 +1,191 @@
+diff --git a/src/application/DoctorDiagnostics.ts b/src/application/DoctorDiagnostics.ts
+index e6185d1..30e25a0 100644
+--- a/src/application/DoctorDiagnostics.ts
++++ b/src/application/DoctorDiagnostics.ts
+@@ -296,7 +296,7 @@ const hostCheck = async (host: DoctorHost): Promise<DoctorCheck> => {
+       ? `${host.platform} ${host.architecture}`
+       : `${linuxDistribution.id} ${linuxDistribution.versionId ?? "unknown"}`);
+   return check("host", supported, detail, {
+-    remediation: `REA supports macOS 12+, Linux distributions with a recognized apt, dnf, or pacman package family, and the experimental Windows x64 Ghidra P0 boundary; automated Hopper setup on Linux additionally requires ${LINUX_HOPPER_SETUP_HOSTS}.`,
++    remediation: `REA supports macOS 12+, Linux distributions with a recognized apt, dnf, or pacman package family, Alpine Linux (rea-ish profile), and the experimental Windows x64 Ghidra P0 boundary; automated Hopper setup on Linux additionally requires ${LINUX_HOPPER_SETUP_HOSTS}.`,
+     classification: "unsupported_host",
+   });
+ };
+diff --git a/src/application/LinuxHopper.ts b/src/application/LinuxHopper.ts
+index 690e302..0a548f1 100644
+--- a/src/application/LinuxHopper.ts
++++ b/src/application/LinuxHopper.ts
+@@ -123,7 +123,11 @@ export type LinuxDistribution = LinuxDistributionIdentity &
+  */
+ export const supportsReaHost = (
+   distribution: LinuxDistribution | undefined,
+-): boolean => distribution?.packageFamily !== undefined;
++): boolean =>
++  distribution?.packageFamily !== undefined ||
++  // rea-ish: Alpine (apk, musl) runs REA's Node runtime and the radare2/Frida
++  // providers used by the Minis ish profile; Hopper/Ghidra stay unsupported.
++  distribution?.id === "alpine";
+ 
+ /** One failed package-manager command, with the output that explains it. */
+ export interface LinuxPackageInstallFailure {
+diff --git a/src/contracts/promptToolFamilyScope.ts b/src/contracts/promptToolFamilyScope.ts
+index 6c1b916..6467612 100644
+--- a/src/contracts/promptToolFamilyScope.ts
++++ b/src/contracts/promptToolFamilyScope.ts
+@@ -1,6 +1,10 @@
+ import { PROMPT_CONTRACTS, type PromptContract } from "./promptContracts.js";
+ import { toolFamilyId } from "./toolFamilies.js";
+-import { isToolFamilyAdvertised } from "./toolFamilyIds.js";
++import {
++  hiddenTools,
++  isToolFamilyAdvertised,
++  isToolHidden,
++} from "./toolFamilyIds.js";
+ 
+ /** Required by discovery even before the runtime renders the prompt's admitted routes. */
+ export const requiredPromptTools = (contract: PromptContract): string[] =>
+@@ -17,8 +21,10 @@ export const promptsForToolFamilies = (
+   selection: ReadonlySet<string> | undefined,
+   contracts: readonly PromptContract[] = PROMPT_CONTRACTS,
+ ): readonly PromptContract[] => {
+-  if (selection === undefined) return contracts;
++  // rea-ish: REA_MCP_HIDDEN_TOOLS scopes prompts like a family selection.
++  if (selection === undefined && hiddenTools().size === 0) return contracts;
+   const advertises = (tool: string) =>
++    !isToolHidden(tool) &&
+     isToolFamilyAdvertised(selection, toolFamilyId(tool));
+   return contracts.flatMap((contract) =>
+     requiredPromptTools(contract).every(advertises)
+diff --git a/src/contracts/toolFamilyIds.ts b/src/contracts/toolFamilyIds.ts
+index fe4117b..553e2bf 100644
+--- a/src/contracts/toolFamilyIds.ts
++++ b/src/contracts/toolFamilyIds.ts
+@@ -33,6 +33,25 @@ export type ToolFamilyId = (typeof TOOL_FAMILY_IDS)[number];
+ export const isToolFamilyId = (value: string): value is ToolFamilyId =>
+   (TOOL_FAMILY_IDS as readonly string[]).includes(value);
+ 
++/**
++ * rea-ish: tools named in the comma-separated REA_MCP_HIDDEN_TOOLS setting stay
++ * registered but are never advertised, exactly like an out-of-scope family:
++ * tools/list omits them and calls fail with the SDK's disabled-tool error. The
++ * ish launcher uses it for tools whose engine (Hopper, Ghidra, IDA GUI, JVM,
++ * x86-only helpers, desktop/browser hosts) cannot exist on Minis' ish.
++ */
++let hiddenToolNames: ReadonlySet<string> | undefined;
++export const hiddenTools = (): ReadonlySet<string> => {
++  hiddenToolNames ??= new Set(
++    (globalThis.process?.env["REA_MCP_HIDDEN_TOOLS"] ?? "")
++      .split(",")
++      .map((name) => name.trim())
++      .filter((name) => name.length > 0),
++  );
++  return hiddenToolNames;
++};
++export const isToolHidden = (tool: string): boolean => hiddenTools().has(tool);
++
+ /** An absent selection advertises every tool. A selected scope admits known families only. */
+ export const isToolFamilyAdvertised = (
+   selection: ReadonlySet<string> | undefined,
+diff --git a/src/server/DeferredEvidenceMcpServer.ts b/src/server/DeferredEvidenceMcpServer.ts
+index 186fedd..f0ee19d 100644
+--- a/src/server/DeferredEvidenceMcpServer.ts
++++ b/src/server/DeferredEvidenceMcpServer.ts
+@@ -18,7 +18,11 @@ import type { McpToolsListPageBudget } from "../config/mcpToolsListPageBudget.js
+ import { promptArgumentsSchema } from "./promptArguments.js";
+ import { SERVER_START_FAILED } from "./serverStartFailure.js";
+ import { OwnerCancellation } from "../domain/analysisErrorCore.js";
+-import { isToolFamilyAdvertised } from "../contracts/toolFamilyIds.js";
++import {
++  hiddenTools,
++  isToolFamilyAdvertised,
++  isToolHidden,
++} from "../contracts/toolFamilyIds.js";
+ import { serverInstructions } from "./serverInstructions.js";
+ 
+ type ToolConfig = StandardToolRegistration;
+@@ -86,15 +90,18 @@ export class DeferredEvidenceMcpServer extends EvidenceMcpServerCore {
+         ? new Set(Object.keys(catalog.compactOutputSchemas ?? {}))
+         : undefined;
+     const advertisesTool = (tool: string) =>
++      !isToolHidden(tool) &&
+       isToolFamilyAdvertised(families, catalog.toolFamilies[tool]);
++    // rea-ish: hidden tools make the connection scoped like a family selection.
++    const scoped = families !== undefined || hiddenTools().size > 0;
+     super(
+       catalog.info,
+       {
+         // For a scoped connection the SDK advertises the capabilities of the
+         // admitted registrations, including whether there are any prompts.
+-        capabilities: families === undefined ? catalog.capabilities : {},
++        capabilities: !scoped ? catalog.capabilities : {},
+         instructions:
+-          families === undefined
++          !scoped
+             ? catalog.instructions
+             : serverInstructions(true, advertisesTool),
+         ...(options.maximumInputElements === undefined
+@@ -110,9 +117,7 @@ export class DeferredEvidenceMcpServer extends EvidenceMcpServerCore {
+       options.outputProfile === "compact" ? "recorded" : "off",
+       // Scoped digests belong to the canonical runtime, which attaches them
+       // before serving any tool or prompt that can report an identity.
+-      families === undefined
+-        ? (options.identity ?? catalog.identity)
+-        : undefined,
++      !scoped ? (options.identity ?? catalog.identity) : undefined,
+       families,
+       recordedCompactTools,
+       options.toolsListPageBudget,
+@@ -201,7 +206,7 @@ export class DeferredEvidenceMcpServer extends EvidenceMcpServerCore {
+     };
+     for (const prompt of catalog.prompts) {
+       const { name, parameters, title, description } = prompt;
+-      if (families !== undefined) {
++      if (scoped) {
+         const required = catalog.promptRequirements[name];
+         if (required === undefined) throw new Error(SERVER_START_FAILED);
+         if (!required.every(advertisesTool)) continue;
+diff --git a/src/server/EvidenceMcpServer.ts b/src/server/EvidenceMcpServer.ts
+index 259ee41..c9205ec 100644
+--- a/src/server/EvidenceMcpServer.ts
++++ b/src/server/EvidenceMcpServer.ts
+@@ -9,7 +9,10 @@ import {
+   type createCatalogIdentity,
+ } from "../contracts/catalog/catalogIdentity.js";
+ import { toolFamilyId } from "../contracts/toolFamilies.js";
+-import { isToolFamilyAdvertised } from "../contracts/toolFamilyIds.js";
++import {
++  isToolFamilyAdvertised,
++  isToolHidden,
++} from "../contracts/toolFamilyIds.js";
+ import type { ToolResultDelivery } from "./ToolResultDelivery.js";
+ import { EvidenceMcpServerCore } from "./EvidenceMcpServerCore.js";
+ import type { CompactInputSchemaPresentation } from "../contracts/compactInputSchema.js";
+@@ -63,7 +66,7 @@ export class EvidenceMcpServer extends EvidenceMcpServerCore {
+    * cannot direct agents to calls that always fail.
+    */
+   override advertisesTool(name: string): boolean {
+-    return isToolFamilyAdvertised(
++    return !isToolHidden(name) && isToolFamilyAdvertised(
+       this.advertisedToolFamilies,
+       toolFamilyId(name),
+     );
+diff --git a/src/server/createServer.ts b/src/server/createServer.ts
+index eba1df7..4479699 100644
+--- a/src/server/createServer.ts
++++ b/src/server/createServer.ts
+@@ -5,6 +5,7 @@ import {
+ import { HOST_PLATFORM, type HostPlatform } from "../platform/HostPlatform.js";
+ import {
+   isToolFamilyAdvertised,
++  isToolHidden,
+   registerToolFamilies,
+ } from "../contracts/toolFamilyIds.js";
+ import { toolFamilyId } from "../contracts/toolFamilies.js";
+@@ -116,6 +117,7 @@ const createMcpServer = (
+       capabilities: {},
+       maxToolInputElements: configured.value,
+       instructions: serverInstructions(session !== undefined, (tool) =>
++        !isToolHidden(tool) &&
+         isToolFamilyAdvertised(advertisedToolFamilies, toolFamilyId(tool)),
+       ),
+     },

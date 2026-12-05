@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "rea": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp"
+    }
+  },
+  "_start_in_ish": "REA_FRIDA_REMOTE=127.0.0.1:27042 rea-ish mcp --http --port 8765"
+}

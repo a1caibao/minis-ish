@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "rea": {
+      "command": "/usr/local/bin/rea-ish",
+      "args": ["mcp"],
+      "env": {
+        "REA_FRIDA_REMOTE": "127.0.0.1:27042"
+      }
+    }
+  }
+}

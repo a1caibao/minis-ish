@@ -1,0 +1,86 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Inside Alpine 3.21 aarch64: install the offline bundle like Minis does
+# (scripts/install.sh --bundle), then check doctor, MCP startup + tools/list,
+# hidden tools, the radare2 engine on a gcc-built ELF, the frida shim
+# (offline), and MCP over local HTTP. Writes $OUT/rea-ish-smoke.txt.
+# usage: test-alpine.sh <rea-ish-...tar.zst>
+set -eu
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+BUNDLE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+OUT=${OUT:-$(dirname "$BUNDLE")}
+LOG=$OUT/rea-ish-smoke.txt
+: > "$LOG"
+say() { echo "$*" | tee -a "$LOG"; }
+fail() { say "FAIL: $*"; exit 1; }
+
+sh "$HERE/scripts/install.sh" --bundle "$BUNDLE" --yes
+command -v rea-ish >/dev/null || fail "rea-ish not on PATH"
+PKG=/opt/rea-ish/lib/node_modules/rea-agents
+T=$(mktemp -d)
+
+say "== versions"
+say "$(rea-ish --version 2>&1 | head -1) / $(node -v) / $(radare2 -v | head -1)"
+rea-ish --ish-env | tee -a "$LOG"
+
+say "== doctor (rea-ish doctor --json)"
+rea-ish doctor --json > "$T/doctor.json" || true
+jq -c '{healthy, environment_healthy, scope: .scope, scope_checks: [.scope_checks[] | {name, ok}], not_configured_optional_engines: [.informational_checks[] | select(.ok == false) | .name]}' "$T/doctor.json" | tee -a "$LOG"
+[ "$(jq -r '.healthy and .environment_healthy and ([.scope_checks[] | .ok] | all)' "$T/doctor.json")" = true ] || fail "doctor is not healthy"
+
+say "== hello ELF (gcc -O0)"
+apk add --no-cache gcc musl-dev >/dev/null
+cat > "$T/hello.c" <<'C'
+#include <stdio.h>
+#include <string.h>
+int helper(int x) { return x * 3 + 1; }
+int check(const char *s) { return strcmp(s, "rea-ish-secret") == 0; }
+int main(int c, char **v) {
+  printf("Hello from REA ish %d\n", helper(c));
+  if (c > 1 && check(v[1])) puts("access granted");
+  return 0;
+}
+C
+gcc -O0 -g -o "$T/hello" "$T/hello.c"
+file "$T/hello" | tee -a "$LOG"
+
+say "== MCP stdio: tools/list + radare2 core tools"
+node "$PKG/ish/tests/mcp-smoke.mjs" --cmd "rea-ish mcp" --binary "$T/hello" --json "$T/smoke.json" 2>&1 | grep -v '^{"level"' | tee -a "$LOG"
+[ "$(jq -r '[.results[] | select(.ok == false and (.optional | not))] | length' "$T/smoke.json")" = 0 ] || fail "core smoke failed"
+listed=$(jq -r '.tools | length' "$T/smoke.json")
+say "advertised tools: $listed"
+leaked=$(jq -r --arg h "$(rea-ish --ish-env | sed -n 's/^REA_MCP_HIDDEN_TOOLS=\([^ ]*\).*/\1/p')" '($h | split(",")) as $hidden | [.tools[] | select(. as $t | $hidden | index($t))] | join(",")' "$T/smoke.json")
+[ -z "$leaked" ] || fail "hidden tools advertised: $leaked"
+say "hidden tools absent from tools/list: ok"
+jq -r '.tools | join(" ")' "$T/smoke.json" > "$OUT/rea-ish-tools.txt"
+
+say "== CLI one-shot through radare2"
+rea-ish decompile "$T/hello" check --json | jq -r '.normalized_result // .result | tostring' | head -c 600 | tee -a "$LOG"; echo | tee -a "$LOG"
+rea-ish function "$T/hello" main --json | jq -c '{provider, upstream: .raw_result.upstream, callees: .normalized_result.callees}' | head -c 800 | tee -a "$LOG"; echo | tee -a "$LOG"
+
+say "== frida shim (offline, fake frida 16.1.4 API)"
+node "$PKG/ish/tests/frida-shim.test.mjs" "$PKG/node_modules/frida" | tee -a "$LOG"
+if python3 -c 'import frida' 2>/dev/null; then
+  REA_FRIDA_TEST_REAL=1 node "$PKG/ish/tests/frida-shim.test.mjs" "$PKG/node_modules/frida" | tee -a "$LOG"
+else
+  say "real frida python module not installed: real import test skipped"
+fi
+say "== frida through REA MCP (fake frida, remote 127.0.0.1:27042)"
+PYTHONPATH="$PKG/ish/tests/fake_frida" REA_FRIDA_REMOTE=127.0.0.1:27042 REA_MCP_HIDDEN_TOOLS="$(sed -n '/^[^#]/p' "$PKG/ish/hidden-tools.txt" | tr -s ' \n' ',,' | sed 's/^,//;s/,$//')" \
+  node "$PKG/ish/tests/frida-mcp.test.mjs" "rea-ish mcp" | tee -a "$LOG"
+
+say "== MCP over local HTTP"
+rea-ish mcp --http --port 18765 2> "$T/http.log" &
+pid=$!
+ok=
+for i in $(seq 1 60); do
+  if grep -q 'MCP transport listening' "$T/http.log" 2>/dev/null; then ok=1; break; fi
+  sleep 1
+done
+[ -n "$ok" ] || { cat "$T/http.log"; fail "HTTP listener did not start"; }
+url=$(grep -o '"url":"[^"]*"' "$T/http.log" | head -1 | cut -d'"' -f4)
+say "listening: $url"
+node "$PKG/ish/tests/mcp-http.test.mjs" "$url" | tee -a "$LOG"
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+say "ALL REA-ISH CHECKS PASSED"
