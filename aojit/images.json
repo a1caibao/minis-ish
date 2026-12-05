@@ -1,0 +1,705 @@
+{
+ "_comment": [
+  "AOJIT images recorded by aojit-record.yml. One image per ELF module.",
+  "group: one job, one copy of the app rootfs with the group apk packages added; setup runs once in the guest.",
+  "module: ISH_JIT_RECORD_MOD (substring of the module path, must match exactly one ELF module).",
+  "workload: guest path under /tmp/aojit (aojit/workloads); ok: markers the dry run must print; min: translation floor.",
+  "bundled: module ships in the app rootfs; its version must not change after apk add.",
+  "Skipped: frida*, class-dump, ldid (own builds), ca-certificates, py3-pip, py3-setuptools, musl-dev, python3-dev (no ELF worth an image),",
+  "sqlmap/nikto (scripts; perl covers nikto), gobuster/hashcat (not in Alpine 3.21 main/community), sqlite3 CLI (thin; libsqlite3 has an image)."
+ ],
+ "ish": {
+  "repo": "https://github.com/OpenMinis/ish-arm64.git",
+  "commit": "0fd17a135e78b7a0cf08a4f5831217bbb76ed22f"
+ },
+ "alpine": {
+  "branch": "3.21",
+  "release": "3.21.0",
+  "arch": "aarch64"
+ },
+ "batches": [
+  "core",
+  "tools",
+  "big"
+ ],
+ "groups": {
+  "base": {
+   "batch": "core",
+   "apk": "python3 py3-pip py3-matplotlib nodejs bzip2",
+   "setup": "sh /tmp/aojit/setup.sh charts shell",
+   "certs": false,
+   "note": "bundled-rootfs modules; apk add must not upgrade them"
+  },
+  "tls": {
+   "batch": "core",
+   "apk": "python3 py3-requests",
+   "setup": "",
+   "certs": true,
+   "note": "never install the openssl CLI: it upgrades libcrypto3"
+  },
+  "python": {
+   "batch": "core",
+   "apk": "python3 py3-pip py3-pillow py3-jwt py3-cryptography py3-beautifulsoup4 py3-requests py3-httpx py3-cffi",
+   "setup": "sh /tmp/aojit/setup.sh py",
+   "certs": false
+  },
+  "pyext": {
+   "batch": "core",
+   "apk": "python3",
+   "setup": "",
+   "certs": true
+  },
+  "cxx": {
+   "batch": "core",
+   "apk": "g++ gmp-dev nodejs",
+   "setup": "sh /tmp/aojit/core/cxx_setup.sh",
+   "certs": false,
+   "note": "g++ pulls musl-dev, which upgrades musl: never record musl here"
+  },
+  "term": {
+   "batch": "core",
+   "apk": "bash ncurses less python3 bc sqlite",
+   "setup": "",
+   "certs": false
+  },
+  "net": {
+   "batch": "core",
+   "apk": "curl wget python3 py3-h2",
+   "setup": "",
+   "certs": true
+  },
+  "dev": {
+   "batch": "core",
+   "apk": "git ripgrep python3 xz zstd",
+   "setup": "",
+   "certs": false
+  },
+  "ssh": {
+   "batch": "core",
+   "apk": "openssh-client-default openssh-server openssh-sftp-server",
+   "setup": "sh /tmp/aojit/core/ssh_setup.sh",
+   "certs": false
+  },
+  "node": {
+   "batch": "tools",
+   "apk": "nodejs npm python3",
+   "setup": "",
+   "certs": false
+  },
+  "numpy": {
+   "batch": "tools",
+   "apk": "py3-numpy py3-pandas py3-matplotlib py3-pillow py3-reportlab py3-lxml py3-pip",
+   "setup": "pip install -q --break-system-packages python-pptx && sh /tmp/aojit/setup.sh charts pil py",
+   "certs": false
+  },
+  "pillow": {
+   "batch": "tools",
+   "apk": "python3 py3-pillow",
+   "setup": "sh /tmp/aojit/setup.sh pil",
+   "certs": false
+  },
+  "pylibs": {
+   "batch": "tools",
+   "apk": "python3 py3-yaml py3-cryptography",
+   "setup": "",
+   "certs": false
+  },
+  "perl": {
+   "batch": "tools",
+   "apk": "perl",
+   "setup": "",
+   "certs": false
+  },
+  "cli": {
+   "batch": "tools",
+   "apk": "jq ripgrep make file dpkg python3 xz",
+   "setup": "",
+   "certs": false
+  },
+  "netsec": {
+   "batch": "tools",
+   "apk": "netcat-openbsd nmap-ncat tcpdump nmap python3",
+   "setup": "",
+   "certs": false
+  },
+  "hydra": {
+   "batch": "tools",
+   "apk": "hydra python3",
+   "setup": "",
+   "certs": false
+  },
+  "radare2": {
+   "batch": "tools",
+   "apk": "radare2",
+   "setup": "",
+   "certs": false
+  },
+  "go": {
+   "batch": "big",
+   "apk": "go",
+   "setup": "",
+   "certs": false
+  },
+  "llvm": {
+   "batch": "big",
+   "apk": "llvm19 lld python3",
+   "setup": "",
+   "certs": false
+  },
+  "john": {
+   "batch": "big",
+   "apk": "john",
+   "setup": "",
+   "certs": false
+  },
+  "ffuf": {
+   "batch": "big",
+   "apk": "ffuf python3",
+   "setup": "",
+   "certs": false
+  }
+ },
+ "images": {
+  "musl": {
+   "group": "base",
+   "pkg": "musl",
+   "module": "ld-musl",
+   "workload": "core/musl_train.sh",
+   "ok": "musl-train-ok",
+   "min": 3000,
+   "bundled": true
+  },
+  "busybox": {
+   "group": "base",
+   "pkg": "busybox",
+   "module": "/bin/busybox",
+   "workload": "core/busybox_train.sh",
+   "ok": "busybox-train-ok",
+   "min": 4000,
+   "bundled": true
+  },
+  "zlib": {
+   "group": "base",
+   "pkg": "zlib",
+   "module": "libz.so",
+   "workload": "zlib/zlib_train.sh",
+   "ok": "zlib-train-ok",
+   "min": 300,
+   "bundled": true
+  },
+  "libcrypto": {
+   "group": "tls",
+   "pkg": "libcrypto3",
+   "module": "libcrypto.so",
+   "workload": "net/tls_train.sh",
+   "ok": "agent-cold-ok tls-train-ok",
+   "min": 15000,
+   "bundled": true
+  },
+  "libssl": {
+   "group": "tls",
+   "pkg": "libssl3",
+   "module": "libssl.so",
+   "workload": "net/tls_train.sh",
+   "ok": "agent-cold-ok tls-train-ok",
+   "min": 5800,
+   "bundled": true
+  },
+  "python3": {
+   "group": "python",
+   "pkg": "python3",
+   "module": "libpython3.12",
+   "workload": "core/python_train.sh",
+   "ok": "python-train-ok",
+   "min": 5000
+  },
+  "sqlite": {
+   "group": "python",
+   "pkg": "sqlite-libs",
+   "module": "libsqlite3.so",
+   "workload": "net/sqlite_train.sh",
+   "ok": "sqlite-train-ok",
+   "min": 500
+  },
+  "expat": {
+   "group": "python",
+   "pkg": "libexpat",
+   "module": "libexpat.so",
+   "workload": "core/expat_train.sh",
+   "ok": "expat-train-ok",
+   "min": 200
+  },
+  "libffi": {
+   "group": "python",
+   "pkg": "libffi",
+   "module": "libffi.so",
+   "workload": "core/libffi_train.sh",
+   "ok": "ffi-train-ok",
+   "min": 100
+  },
+  "py_json": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/_json.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_hashlib": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/_hashlib.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_blake2": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/_blake2.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_struct": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/_struct.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_datetime": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/_datetime.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_binascii": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/binascii.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_math": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/math.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_zlib": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/zlib.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_socket": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/_socket.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "py_select": {
+   "group": "pyext",
+   "pkg": "python3",
+   "module": "lib-dynload/select.cpython-312",
+   "workload": "core/pyext_train.sh",
+   "ok": "pyext-train-ok",
+   "min": 30
+  },
+  "libstdcxx": {
+   "group": "cxx",
+   "pkg": "libstdc++",
+   "module": "libstdc++.so",
+   "workload": "core/cxx_train.sh",
+   "ok": "cxx-train-ok",
+   "min": 500
+  },
+  "libgcc": {
+   "group": "cxx",
+   "pkg": "libgcc",
+   "module": "libgcc_s.so",
+   "workload": "core/cxx_train.sh",
+   "ok": "cxx-train-ok",
+   "min": 30
+  },
+  "gmp": {
+   "group": "cxx",
+   "pkg": "gmp",
+   "module": "libgmp.so",
+   "workload": "core/gmp_train.sh",
+   "ok": "gmp-train-ok",
+   "min": 200
+  },
+  "readline": {
+   "group": "term",
+   "pkg": "readline",
+   "module": "libreadline.so",
+   "workload": "core/term_train.sh",
+   "ok": "term-train-ok",
+   "min": 300
+  },
+  "ncurses": {
+   "group": "term",
+   "pkg": "libncursesw",
+   "module": "libncursesw.so",
+   "workload": "core/term_train.sh",
+   "ok": "term-train-ok",
+   "min": 300
+  },
+  "bash": {
+   "group": "term",
+   "pkg": "bash",
+   "module": "/bin/bash",
+   "workload": "core/bash_train.sh",
+   "ok": "bash-train-ok",
+   "min": 2000
+  },
+  "libcurl": {
+   "group": "net",
+   "pkg": "libcurl",
+   "module": "libcurl.so",
+   "workload": "core/curl_train.sh",
+   "ok": "curl-train-ok",
+   "min": 1500
+  },
+  "nghttp2": {
+   "group": "net",
+   "pkg": "nghttp2-libs",
+   "module": "libnghttp2.so",
+   "workload": "core/curl_train.sh",
+   "ok": "curl-train-ok",
+   "min": 200
+  },
+  "curl": {
+   "group": "net",
+   "pkg": "curl",
+   "module": "/usr/bin/curl",
+   "workload": "core/curl_train.sh",
+   "ok": "curl-train-ok",
+   "min": 300
+  },
+  "wget": {
+   "group": "net",
+   "pkg": "wget",
+   "module": "/usr/bin/wget",
+   "workload": "core/wget_train.sh",
+   "ok": "wget-train-ok",
+   "min": 500
+  },
+  "pcre2": {
+   "group": "dev",
+   "pkg": "pcre2",
+   "module": "libpcre2-8.so",
+   "workload": "minis/pcre_train.sh",
+   "ok": "pcre-train-ok",
+   "min": 4100
+  },
+  "git": {
+   "group": "dev",
+   "pkg": "git",
+   "module": "/usr/bin/git",
+   "workload": "core/git_train.sh",
+   "ok": "git-train-ok",
+   "min": 3000
+  },
+  "xz": {
+   "group": "dev",
+   "pkg": "xz-libs",
+   "module": "liblzma.so",
+   "workload": "core/xz_train.sh",
+   "ok": "xz-train-ok",
+   "min": 300
+  },
+  "zstd": {
+   "group": "dev",
+   "pkg": "zstd-libs",
+   "module": "libzstd.so",
+   "workload": "core/zstd_train.sh",
+   "ok": "zstd-train-ok",
+   "min": 300
+  },
+  "ssh": {
+   "group": "ssh",
+   "pkg": "openssh-client-default",
+   "module": "/usr/bin/ssh",
+   "workload": "core/ssh_record.sh",
+   "ok": "ssh-train-ok",
+   "min": 2000
+  },
+  "scp": {
+   "group": "ssh",
+   "pkg": "openssh-client-common",
+   "module": "/usr/bin/scp",
+   "workload": "core/ssh_record.sh",
+   "ok": "ssh-train-ok",
+   "min": 200
+  },
+  "nodejs": {
+   "group": "node",
+   "pkg": "nodejs",
+   "module": "/usr/bin/node",
+   "workload": "tools/node_train.sh",
+   "ok": "node-train-ok",
+   "min": 5000
+  },
+  "numpy": {
+   "group": "numpy",
+   "pkg": "py3-numpy",
+   "module": "_multiarray_umath",
+   "workload": "tools/numpy_train.sh",
+   "ok": "numpy-train-ok",
+   "min": 2000
+  },
+  "pillow": {
+   "group": "pillow",
+   "pkg": "py3-pillow",
+   "module": "PIL/_imaging.cpython",
+   "workload": "tools/pil_train.sh",
+   "ok": "pil-train-ok",
+   "min": 1000
+  },
+  "libwebp": {
+   "group": "pillow",
+   "pkg": "libwebp",
+   "module": "libwebp.so",
+   "workload": "tools/pil_train.sh",
+   "ok": "pil-train-ok",
+   "min": 300
+  },
+  "libjpeg": {
+   "group": "pillow",
+   "pkg": "libjpeg-turbo",
+   "module": "libjpeg.so",
+   "workload": "tools/pil_train.sh",
+   "ok": "pil-train-ok",
+   "min": 300
+  },
+  "pyyaml": {
+   "group": "pylibs",
+   "pkg": "py3-yaml",
+   "module": "yaml/_yaml.cpython",
+   "workload": "tools/yaml_train.sh",
+   "ok": "yaml-train-ok",
+   "min": 200
+  },
+  "libyaml": {
+   "group": "pylibs",
+   "pkg": "yaml",
+   "module": "libyaml-0.so",
+   "workload": "tools/yaml_train.sh",
+   "ok": "yaml-train-ok",
+   "min": 200
+  },
+  "cryptography": {
+   "group": "pylibs",
+   "pkg": "py3-cryptography",
+   "module": "_rust.abi3.so",
+   "workload": "tools/cryptography_train.sh",
+   "ok": "cryptography-train-ok",
+   "min": 1000
+  },
+  "perl": {
+   "group": "perl",
+   "pkg": "perl",
+   "module": "libperl.so",
+   "workload": "tools/perl_train.sh",
+   "ok": "perl-train-ok",
+   "min": 3000
+  },
+  "jq": {
+   "group": "cli",
+   "pkg": "jq",
+   "module": "libjq.so",
+   "workload": "tools/jq_train.sh",
+   "ok": "jq-train-ok",
+   "min": 500
+  },
+  "rg": {
+   "group": "cli",
+   "pkg": "ripgrep",
+   "module": "/usr/bin/rg",
+   "workload": "rg/rg_train.sh",
+   "ok": "rg-train-ok",
+   "min": 1000
+  },
+  "make": {
+   "group": "cli",
+   "pkg": "make",
+   "module": "/usr/bin/make",
+   "workload": "tools/make_train.sh",
+   "ok": "make-train-ok",
+   "min": 300
+  },
+  "libmagic": {
+   "group": "cli",
+   "pkg": "libmagic",
+   "module": "libmagic.so",
+   "workload": "tools/file_train.sh",
+   "ok": "file-train-ok",
+   "min": 300
+  },
+  "dpkg": {
+   "group": "cli",
+   "pkg": "dpkg",
+   "module": "/usr/bin/dpkg-deb",
+   "workload": "tools/dpkg_train.sh",
+   "ok": "dpkg-train-ok",
+   "min": 200
+  },
+  "nc": {
+   "group": "netsec",
+   "pkg": "netcat-openbsd",
+   "module": "/usr/bin/nc",
+   "workload": "tools/nc_train.sh",
+   "ok": "nc-train-ok",
+   "min": 100
+  },
+  "ncat": {
+   "group": "netsec",
+   "pkg": "nmap-ncat",
+   "module": "/usr/bin/ncat",
+   "workload": "tools/nc_train.sh",
+   "ok": "nc-train-ok",
+   "min": 100
+  },
+  "libpcap": {
+   "group": "netsec",
+   "pkg": "libpcap",
+   "module": "libpcap.so",
+   "workload": "tools/pcap_train.sh",
+   "ok": "pcap-train-ok",
+   "min": 100
+  },
+  "tcpdump": {
+   "group": "netsec",
+   "pkg": "tcpdump",
+   "module": "/usr/sbin/tcpdump",
+   "workload": "tools/pcap_train.sh",
+   "ok": "pcap-train-ok",
+   "min": 300
+  },
+  "nmap": {
+   "group": "netsec",
+   "pkg": "nmap",
+   "module": "/usr/bin/nmap",
+   "workload": "tools/nmap_train.sh",
+   "ok": "nmap-train-ok",
+   "min": 1000
+  },
+  "hydra": {
+   "group": "hydra",
+   "pkg": "hydra",
+   "module": "/usr/bin/hydra",
+   "workload": "tools/hydra_train.sh",
+   "ok": "hydra-train-ok",
+   "min": 300
+  },
+  "r2_core": {
+   "group": "radare2",
+   "pkg": "radare2-libs",
+   "module": "libr_core.so",
+   "workload": "tools/r2_train.sh",
+   "ok": "r2-train-ok",
+   "min": 200
+  },
+  "r2_anal": {
+   "group": "radare2",
+   "pkg": "radare2-libs",
+   "module": "libr_anal.so",
+   "workload": "tools/r2_train.sh",
+   "ok": "r2-train-ok",
+   "min": 200
+  },
+  "r2_arch": {
+   "group": "radare2",
+   "pkg": "radare2-libs",
+   "module": "libr_arch.so",
+   "workload": "tools/r2_train.sh",
+   "ok": "r2-train-ok",
+   "min": 200
+  },
+  "r2_bin": {
+   "group": "radare2",
+   "pkg": "radare2-libs",
+   "module": "libr_bin.so",
+   "workload": "tools/r2_train.sh",
+   "ok": "r2-train-ok",
+   "min": 200
+  },
+  "r2_util": {
+   "group": "radare2",
+   "pkg": "radare2-libs",
+   "module": "libr_util.so",
+   "workload": "tools/r2_train.sh",
+   "ok": "r2-train-ok",
+   "min": 200
+  },
+  "go": {
+   "group": "go",
+   "pkg": "go",
+   "module": "/usr/lib/go/bin/go",
+   "workload": "big/go_train.sh",
+   "ok": "go-train-ok",
+   "min": 2000
+  },
+  "go_compile": {
+   "group": "go",
+   "pkg": "go",
+   "module": "/usr/lib/go/pkg/tool/linux_arm64/compile",
+   "workload": "big/go_train.sh",
+   "ok": "go-train-ok",
+   "min": 5000
+  },
+  "go_link": {
+   "group": "go",
+   "pkg": "go",
+   "module": "/usr/lib/go/pkg/tool/linux_arm64/link",
+   "workload": "big/go_train.sh",
+   "ok": "go-train-ok",
+   "min": 1000
+  },
+  "libllvm": {
+   "group": "llvm",
+   "pkg": "llvm19-libs",
+   "module": "libLLVM.so",
+   "workload": "big/llvm_train.sh",
+   "ok": "llvm-train-ok",
+   "min": 10000
+  },
+  "lld": {
+   "group": "llvm",
+   "pkg": "lld-libs",
+   "module": "liblldELF.so",
+   "workload": "big/llvm_train.sh",
+   "ok": "llvm-train-ok",
+   "min": 500
+  },
+  "john": {
+   "group": "john",
+   "pkg": "john",
+   "module": "/usr/bin/john",
+   "workload": "big/john_train.sh",
+   "ok": "john-train-ok",
+   "min": 500
+  },
+  "ffuf": {
+   "group": "ffuf",
+   "pkg": "ffuf",
+   "module": "/usr/bin/ffuf",
+   "workload": "big/ffuf_train.sh",
+   "ok": "ffuf-train-ok",
+   "min": 1000
+  }
+ }
+}

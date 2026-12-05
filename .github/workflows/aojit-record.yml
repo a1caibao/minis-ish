@@ -1,0 +1,149 @@
+name: AOJIT record
+
+# Record AOJIT images (aojit/images.json) with a CLI ish built from the pinned OpenMinis/ish-arm64
+# commit, on the Minis app's own rootfs, and publish them as the release aojit-<abi>.
+# See aojit/README.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: 'Batch to record'
+        type: choice
+        options: [core, tools, big, all]
+        default: core
+      images:
+        description: 'Optional: only these images (space-separated names from aojit/images.json); overrides batch'
+        type: string
+        default: ''
+      publish:
+        description: 'Create / update the release aojit-<abi>'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aojit-record
+  cancel-in-progress: false
+
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      ish: ${{ steps.plan.outputs.ish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          BATCH: ${{ inputs.batch }}
+          IMAGES: ${{ inputs.images }}
+        run: |
+          set -euo pipefail
+          m=$(python3 aojit/scripts/aojit.py plan "$BATCH" $IMAGES)
+          echo "$m" | python3 -m json.tool
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+          echo "ish=$(python3 -c "import json; print(json.load(open('aojit/images.json'))['ish']['commit'])")" >> "$GITHUB_OUTPUT"
+
+  recorder:
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the recorder
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: recorder
+          key: aojit-recorder-${{ needs.plan.outputs.ish }}-${{ hashFiles('aojit/scripts/build_recorder.sh', 'aojit/scripts/prepare_rootfs.sh') }}-macos26
+      - name: Build tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: brew install meson ninja libarchive pkg-config lld llvm
+      - name: Build the recorder (CLI ish, -Djit=true) and fakefsify
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash aojit/scripts/build_recorder.sh recorder
+      - name: Build the app rootfs (deps/prepare_alpine_rootfs.sh)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash aojit/scripts/prepare_rootfs.sh recorder/fakefsify recorder/rootfs
+      - name: Check the recorder runs and print its abi
+        run: |
+          set -euo pipefail
+          sudo scutil --set HostName aojit; sudo hostname aojit
+          otool -L recorder/ish
+          ISH_JIT_PIC=1 recorder/ish -f "$PWD/recorder/rootfs/alpine-rootfs" /bin/sh -c 'cat /etc/alpine-release; uname -a; cat /proc/ish/jit' 2>&1 | grep -v '^NETDIAG' | head -20
+      - name: Pack
+        run: tar -cf recorder.tar recorder
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recorder
+          path: recorder.tar
+          retention-days: 3
+          compression-level: 1
+
+  record:
+    needs: [plan, recorder]
+    runs-on: macos-26
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: record ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: recorder
+      - name: Prepare
+        run: |
+          set -euo pipefail
+          tar -xf recorder.tar
+          # a long host name overflows the guest utsname field (see build_recorder.sh)
+          sudo scutil --set HostName aojit; sudo scutil --set LocalHostName aojit; sudo hostname aojit
+          python3 -m pip install --user --quiet tqdm 2>/dev/null || python3 -m pip install --user --quiet --break-system-packages tqdm
+          python3 -c 'import tqdm'
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+      - name: Record ${{ matrix.images }}
+        env:
+          REC: recorder
+          BASE: recorder/rootfs
+          OUT: out/${{ matrix.group }}
+          WORK: work
+        run: bash aojit/scripts/record_group.sh "${{ matrix.group }}" ${{ matrix.images }}
+      - name: Summary
+        if: always()
+        run: |
+          for s in out/*/*/stats.json; do [ -f "$s" ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(f\"✅ {d['image']}: {d['translations']} translations, {d['s_size']/1048576:.1f} MB .S, {d['record_seconds']}s\")" "$s"; done
+          for e in out/*/*/error.txt out/*/group-error.txt; do [ -f "$e" ] && echo "❌ $e: $(cat "$e")"; done
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aojit-${{ matrix.group }}
+          path: out/
+          retention-days: 7
+          compression-level: 6
+          if-no-files-found: warn
+
+  publish:
+    needs: [plan, record]
+    if: always() && needs.plan.result == 'success' && inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aojit-*
+          path: artifacts
+      - name: Install zstd
+        run: sudo apt-get install -y -q zstd > /dev/null
+      - name: Publish the release aojit-<abi>
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 aojit/scripts/publish.py artifacts pubwork

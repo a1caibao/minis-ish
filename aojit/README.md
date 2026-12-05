@@ -1,0 +1,109 @@
+# AOJIT 镜像录制
+
+本目录在 GitHub Actions（macOS arm64 runner，公开仓库免费）上为 Minis Root 录制 AOJIT 镜像，
+并以 Release `aojit-<abi>` 发布。
+
+AOJIT 镜像是 iSH ARM64 JIT 对某个 guest 模块（ELF 可执行文件或 .so）的翻译结果，事先录好，
+以汇编 `aot_<名>_<版本>.S` 的形式链接进 App。Minis Root 的 libish 以 AOT-only 方式构建
+（`-Djit=true -Djit_emit=false`），运行时不翻译、不映射可执行内存，所以没有镜像的模块只能解释执行。
+
+## 固定的 ish 与 abi
+
+- 录制器：从 [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)
+  `0fd17a135e78b7a0cf08a4f5831217bbb76ed22f`（= MinisRoot 的 `deps/ish`）构建的 CLI ish，`-Djit=true`，运行时 `ISH_JIT_PIC=1`。
+  ish 源码不打补丁；为适应 GitHub runner，只加了 `-Dc_args=-U_FORTIFY_SOURCE`、把 runner 主机名改短、
+  并用 allow-jit 等 entitlement 对 CLI 做 ad-hoc 签名（来自 MinisRoot 的 aojit-pilot 经验）。
+- abi：`/proc/ish/jit` 的 `abi xxxxxxxx`，每个任务都会读取并与镜像头比对，写进 `manifest.json` 和 Release 名。
+  **镜像与 deps/ish 必须一起变**：abi 不同的 ish 会把镜像全部列为 `rejected`。MinisRoot 升级 `deps/ish` 后，
+  改 `images.json` 的 `ish.commit` 重新录制即可得到新的 `aojit-<新abi>`。
+
+## 根文件系统与包版本
+
+- 每组任务都从 App 自带的 rootfs 开始：`scripts/prepare_rootfs.sh` 照搬 MinisRoot `deps/prepare_alpine_rootfs.sh`
+  （Alpine 3.21.0 aarch64 minirootfs → fakefsify → 同样的 configure 步骤，配置段逐字复制）。
+- 自带模块（musl、busybox、zlib、libcrypto3、libssl3）标为 `bundled`：`apk add` 之后版本必须不变，否则该镜像失败。
+  因此 TLS 组绝不装 `openssl` CLI，C++ 组（g++ 会拉新 musl）不录 musl。
+- 其余模块为录制当天 `apk add` 安装的版本（Alpine v3.21 main/community）。版本写进文件名和 manifest。
+- 其他版本的同一模块仍可通过 family 匹配（文件名模式，如 `libz.so.1*`）获得部分加速。
+
+## 清单 `images.json`
+
+- `groups`：一组 = 一个任务 = 一份 rootfs 副本。字段：`batch`（core/tools/big）、`apk`（要装的包）、
+  `setup`（在 guest 里执行一次的准备命令）、`certs`（在宿主机生成 localhost 证书并放进 `/tmp/aojit/net`）。
+- `images`：一个 ELF 模块一个镜像。字段：`group`、`pkg`（拥有该模块的 apk 包，用来取版本并校验 `apk info -W`）、
+  `module`（`ISH_JIT_RECORD_MOD`，模块路径的子串，必须只匹配一个 ELF）、`workload`（`/tmp/aojit/` 下的 guest 脚本）、
+  `ok`（dry run 必须打印的标记）、`min`（翻译数下限）、`bundled`。
+- 文件名 `aot_<名>_<版本>.S`，符号 `_ish_aot_module_<名>_<版本>`（`.` `-` 换成 `_`），与 MinisRoot `deps/aot` 的命名一致。
+
+## workloads
+
+`workloads/` 整体复制到 guest 的 `/tmp/aojit`：
+
+- 来自 ish-arm64 `benchmark/aojit/guest/`（原样保留，GPLv3）：busybox、charts、doc、measure、net、node、pil、py、pyext、rg、shell、ssh、zlib、`setup.sh`。
+- `minis/pcre_train.sh`：来自 MinisRoot `deps/aot/workloads`。
+- `core/`、`tools/`、`big/`：本仓库新写或给上游脚本加检查的包装。要求：覆盖 AI agent 常走的真实路径，尽量离线
+  （网络工具用本机 loopback 服务器：`core/net_server.py` HTTPS/HTTP、`core/h2_server.py` HTTP/2、本机 sshd），
+  几分钟内结束，结尾打印 ok 标记，任何失败打印 `FAIL`。
+
+## 每个镜像的关卡
+
+1. 读取录制器 abi；2. `bundled` 模块版本不变；3. dry run 打印全部 ok 标记且没有 `FAIL`；
+4. 录制运行没有 `FAIL`，翻译数 ≥ `min`；5. `gen.py` 生成 `.S`，镜像头 abi 与录制器一致；
+6. 模块属于声明的包（`apk info -W`）；7. `xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -c` 能汇编。
+任一关卡失败只让该镜像失败，其余照常发布；失败原因写进 Release 说明。
+
+## 运行
+
+Actions → **AOJIT record** → Run workflow：
+
+- `batch`：`core` | `tools` | `big` | `all`
+- `images`：可选，只录这些镜像（空格分隔，覆盖 batch），例如 `libssl python3`
+- `publish`：是否更新 Release
+
+流程：`plan`（按组拆矩阵）→ `recorder`（构建录制器 + App rootfs，按 ish 提交缓存）→ `record`（每组一个 macOS 任务，最多并行 5 个，单任务上限 5.5 小时）
+→ `publish`（汇总，创建/更新 Release）。只录部分镜像时，会叠加到 Release 中已有的同批次压缩包上，不会丢掉其他镜像。
+
+## Release `aojit-<abi>`
+
+| 附件 | 内容 |
+|---|---|
+| `aojit-<abi>-core-S.tar.zst` | core 批次全部 `.S`（`zstd -19`）；tools、big 各一个同名格式的包 |
+| `manifest.json` | 每个镜像：文件名、包与版本、模块路径、build-id、family、abi、翻译数、`.S` 大小、sha256、录制时间 |
+| `SHA256SUMS` | 以上附件的 sha256 |
+
+单个附件超过 1.9 GB 时拆成 `…-S.tar.zst.part00`、`.part01`…，按顺序 `cat` 拼接后再解压。
+所有批次录齐之前 Release 标为预发布（prerelease），不会成为 latest。
+
+## MinisRoot 如何使用
+
+在 `deps/build_ish.sh`（或单独的 `deps/build_aot.sh`）之前把镜像放进 `deps/aot/`：
+
+```sh
+ABI=<abi>                                   # 与 deps/ish 的 abi 一致
+BASE=https://github.com/doimty/minis-ish/releases/download/aojit-$ABI
+mkdir -p deps/aot
+curl -fsSL -o /tmp/SHA256SUMS "$BASE/SHA256SUMS"
+for b in core tools big; do
+  f=aojit-$ABI-$b-S.tar.zst
+  curl -fsSL -o /tmp/$f "$BASE/$f" || continue          # 尚未发布的批次跳过
+  (cd /tmp && grep " $f\$" SHA256SUMS | shasum -a 256 -c -)
+  zstd -dc /tmp/$f | tar -xf - -C deps/aot
+done
+deps/build_ish.sh
+```
+
+下载地址模式：`https://github.com/doimty/minis-ish/releases/download/aojit-<abi>/aojit-<abi>-<batch>-S.tar.zst`，
+以及同目录下的 `manifest.json`、`SHA256SUMS`。App 的 AOJIT 页面目录（`AOJITImage.catalog`）可以由 `manifest.json` 生成。
+
+## 不录制的包
+
+frida*、class-dump、ldid（用户自己的 ish 构建）；ca-certificates、py3-pip、py3-setuptools、musl-dev、python3-dev（没有值得录的 ELF）；
+sqlmap、nikto（纯脚本，nikto 由 perl 镜像覆盖）；gobuster、hashcat（Alpine 3.21 main/community 中没有，只在 edge/testing）；
+sqlite3 CLI（很薄，libsqlite3 已有镜像）。
+
+## 来源与许可
+
+GPL-3.0。ish、`tools/jit_aot`（gen.py 等，构建时从固定提交取用）和 `workloads/` 中的上游脚本来自
+[OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)；`scripts/prepare_rootfs.sh` 的配置段、
+`scripts/image_info.py`、`workloads/minis/` 和录制关卡的做法来自 MinisRoot（`deps/prepare_alpine_rootfs.sh`、
+`deps/aot/tools/record_local.sh`）。
