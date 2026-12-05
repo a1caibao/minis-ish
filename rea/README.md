@@ -42,7 +42,7 @@ sh install.sh --bundle rea-ish-7.0.0-ish.2-alpine3.21-aarch64.tar.zst
 安装器会：检查 Linux / aarch64 / Alpine（3.21）/ root → `apk add nodejs npm python3 radare2 procps-ng file binutils jq libstdc++ zstd tar ca-certificates curl` → 检查 Node.js 版本 → 解压到 `/opt/rea-ish`，链接 `/usr/local/bin/rea-ish` → 安装 r2ghidra（radare2 必须是 5.9.8，否则跳过）→ 安装 REA 技能（`~/.agents/skills/reverse-engineer-anything`）→ 运行 `rea-ish doctor`。
 
 - 离线包约 20 MB，安装后约 160 MB（不含 apk 依赖）。
-- r2ghidra 包约 RG_SIZE，装到 radare2 系统插件目录：`/usr/lib/radare2/5.9.8/core_ghidra.so` 和 `/usr/lib/radare2/5.9.8/r2ghidra_sleigh/`（SLEIGH 规格），文件清单在 `/usr/share/doc/rea-r2ghidra/FILES`。
+- r2ghidra 包约 5.5 MB（插件 11.9 MB + SLEIGH 规格 3.9 MB，解压后约 16 MB），装到 radare2 系统插件目录：`/usr/lib/radare2/5.9.8/core_ghidra.so` 和 `/usr/lib/radare2/5.9.8/r2ghidra_sleigh/`（SLEIGH 规格），文件清单在 `/usr/share/doc/rea-r2ghidra/FILES`。
 - 卸载：`rm -rf /opt/rea-ish /usr/local/bin/rea-ish ~/.config/rea-ish`；r2ghidra：`xargs rm -f < /usr/share/doc/rea-r2ghidra/FILES`。
 - 只卸 r2ghidra 后 `rea-ish` 自动回到 `pdc`。
 - 检查：`rea-ish doctor`、`rea-ish --ish-env`（打印生效的环境变量和隐藏工具数）。

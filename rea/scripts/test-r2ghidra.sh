@@ -51,7 +51,7 @@ clang --target=thumbv7-linux-gnueabihf -O1 -c -o "$T/thumb.o" "$T/x.c"
 pdg() {
   bin=$1; fn=$2
   say "== $(file -b "$bin" | cut -d, -f1-2)  ($(basename "$bin"): $fn)"
-  out=$(r2 -q -e bin.relocs.apply=true -c "aaa; s $fn; pdg" "$bin" 2>"$T/err") || true
+  out=$(r2 -q -e scr.color=0 -e bin.relocs.apply=true -c "aaa; s $fn; pdg" "$bin" 2>"$T/err") || true
   printf '%s\n' "$out" | head -40 | tee -a "$LOG"
   grep -v '^WARN' "$T/err" | head -5 | tee -a "$LOG"
   printf '%s' "$out" | grep -q 'Ghidra Decompiler Error' && fail "pdg error on $bin $fn"
