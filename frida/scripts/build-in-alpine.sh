@@ -109,7 +109,7 @@ FRIDA_COMMIT=$FRIDA_COMMIT
 FRIDA_DEPS_VERSION=$(sed -n 's/^frida_deps_version = //p' releng/deps.mk)
 BUILD_MACHINE=$BUILD_MACHINE
 ALPINE_RELEASE=$(cat /etc/alpine-release)
-MUSL_VERSION=$(apk info -v musl 2>/dev/null | head -1)
+MUSL_VERSION=$(apk info -v 2>/dev/null | grep '^musl-[0-9]' | head -1)
 GCC_VERSION=$(gcc -dumpfullversion)
 PYTHON_VERSION=$($PY -c 'import platform; print(platform.python_version())')
 NODE_VERSION=$(node --version)
