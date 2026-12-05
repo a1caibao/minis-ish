@@ -47,6 +47,23 @@ C
 gcc -O0 -g -o "$T/hello" "$T/hello.c"
 file "$T/hello" | tee -a "$LOG"
 
+say "== pseudocode engine (r2ghidra pdg / pdc fallback)"
+# install.sh installs r2ghidra from a tarball next to the bundle (CI puts it there)
+expect_r2g=${REA_ISH_EXPECT_R2GHIDRA:-}
+if [ -z "$expect_r2g" ]; then
+  if ls "$(dirname "$BUNDLE")"/rea-r2ghidra-*-alpine3.21-aarch64.tar.zst >/dev/null 2>&1; then expect_r2g=1; else expect_r2g=0; fi
+fi
+R2SRV=$PKG/ish/r2-ida-mcp/r2_ida_mcp.py
+if [ "$expect_r2g" = 1 ]; then
+  rea-ish --ish-env | grep -qx 'R2IDA_DECOMPILER=pdg' || fail "rea-ish does not default to pdg with r2ghidra installed"
+  rea-ish doctor --json 2>&1 >/dev/null | grep 'pseudocode:' | tee -a "$LOG" | grep -q 'R2IDA_DECOMPILER=pdg' || fail "doctor does not report pdg"
+  check "r2 decompile pdg" python3 "$PKG/ish/tests/r2-decompiler.test.py" "$R2SRV" "$T/hello" check pdg
+  check "r2 decompile pdg->pdc fallback" python3 "$PKG/ish/tests/r2-decompiler.test.py" "$R2SRV" "$T/hello" check fallback
+else
+  rea-ish --ish-env | grep -qx 'R2IDA_DECOMPILER=pdc' || fail "rea-ish does not default to pdc without r2ghidra"
+fi
+check "r2 decompile pdc" python3 "$PKG/ish/tests/r2-decompiler.test.py" "$R2SRV" "$T/hello" check pdc
+
 say "== MCP stdio: tools/list + radare2 core tools"
 node "$PKG/ish/tests/mcp-smoke.mjs" --cmd "rea-ish mcp" --binary "$T/hello" --json "$T/smoke.json" 2>&1 | grep -v '^{"level"' | tee -a "$LOG"
 [ "$(jq -r '[.results[] | select(.ok == false and (.optional | not))] | length' "$T/smoke.json")" = 0 ] || fail "core smoke failed"

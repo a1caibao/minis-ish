@@ -45,6 +45,22 @@ if [ -z "${REA_RIZIN_COMMAND:-}" ]; then
 fi
 [ -n "$REA_RIZIN_COMMAND" ] && export REA_RIZIN_COMMAND
 
+# Pseudocode: Ghidra's decompiler (r2ghidra, `pdg`) when its plugin is
+# installed (install.sh does that by default), else radare2's own `pdc`.
+# r2_ida_mcp.py falls back to pdc when pdg fails or prints nothing.
+R2GHIDRA_PLUGIN=
+for p in /usr/lib/radare2/*/core_ghidra.so "${HOME:-/root}"/.local/share/radare2/plugins/core_ghidra.so; do
+  if [ -f "$p" ]; then R2GHIDRA_PLUGIN=$p; break; fi
+done
+if [ -z "${R2IDA_DECOMPILER:-}" ]; then
+  if [ -n "$R2GHIDRA_PLUGIN" ]; then R2IDA_DECOMPILER=pdg; else R2IDA_DECOMPILER=pdc; fi
+fi
+export R2IDA_DECOMPILER
+if [ -n "$R2GHIDRA_PLUGIN" ] && [ -z "${SLEIGHHOME:-}" ] && [ -d "$(dirname "$R2GHIDRA_PLUGIN")/r2ghidra_sleigh" ]; then
+  SLEIGHHOME=$(dirname "$R2GHIDRA_PLUGIN")/r2ghidra_sleigh
+  export SLEIGHHOME
+fi
+
 # --- Frida: shim -> frida 16.1.4 Python bindings -> frida-server on the phone
 : "${REA_FRIDA_PYTHON:=$REA_ISH_PYTHON}"
 export REA_FRIDA_PYTHON
@@ -98,9 +114,10 @@ if [ "${1:-}" = "--ish-env" ]; then
   for v in REA_ANALYSIS_PROVIDER REA_IDA_MCP_CONFIG REA_RIZIN_COMMAND REA_FRIDA_PYTHON REA_FRIDA_REMOTE \
     NODE_OPTIONS UV_THREADPOOL_SIZE REA_MCP_INITIALIZE_BUDGET_MS REA_MCP_TOOLS_LIST_BUDGET_MS \
     REA_MCP_FIRST_CATALOG_BUDGET_MS REA_MCP_DOCTOR_DEADLINE_MS REA_REGEX_WORKER_HEAP_REQUEST_MIB \
-    REA_DEBUGGER_MAX_SESSIONS R2IDA_MAX_SESSIONS; do
+    REA_DEBUGGER_MAX_SESSIONS R2IDA_MAX_SESSIONS R2IDA_DECOMPILER SLEIGHHOME; do
     eval "printf '%s=%s\n' $v \"\${$v:-}\""
   done
+  printf 'r2ghidra plugin: %s\n' "${R2GHIDRA_PLUGIN:-not installed}"
   printf 'REA_MCP_HIDDEN_TOOLS=%s (%s tools)\n' "$REA_MCP_HIDDEN_TOOLS" \
     "$(printf '%s' "$REA_MCP_HIDDEN_TOOLS" | tr ',' '\n' | grep -c .)"
   exit 0
@@ -114,6 +131,13 @@ if [ "${1:-}" = "doctor" ]; then
     case $arg in --provider|--provider=*|--client|--client=*|--skill|--skill=*) scoped=1 ;; esac
   done
   [ -n "$scoped" ] || set -- "$@" --provider ida --skill
+  # Not part of REA's own report (stdout stays JSON with --json).
+  if [ -n "$R2GHIDRA_PLUGIN" ]; then
+    r2g="r2ghidra installed ($R2GHIDRA_PLUGIN)"
+  else
+    r2g="r2ghidra not installed (sh install.sh installs it)"
+  fi
+  printf '[rea-ish] pseudocode: R2IDA_DECOMPILER=%s; %s\n' "$R2IDA_DECOMPILER" "$r2g" >&2
 fi
 
 exec node "$REA_JS" "$@"

@@ -19,7 +19,9 @@ Environment:
   R2IDA_ANALYSIS    analysis command run after open (default: "aaa" for files
                     up to R2IDA_AAA_MAX_BYTES, otherwise "aa;aac")
   R2IDA_AAA_MAX_BYTES  size threshold for the default (default 4194304)
-  R2IDA_DECOMPILER  decompiler command: pdc (default), pdg (r2ghidra), pdd (r2dec)
+  R2IDA_DECOMPILER  decompiler command: pdc (default), pdg (r2ghidra), pdd (r2dec).
+                    When pdg/pdgo fails (Ghidra error, no output, radare2 crash),
+                    the function is decompiled again with pdc and the result says so.
   R2IDA_MAX_SESSIONS   concurrently open databases (default 2)
 """
 from __future__ import annotations
@@ -51,7 +53,7 @@ TOOL_DESCRIPTIONS = {
     "list_funcs": "Page through analysed functions.",
     "lookup_funcs": "Resolve function names or addresses (containing function).",
     "find_regex": "Search strings found by radare2 (izj) with a regular expression.",
-    "decompile": "Pseudocode of a function (radare2 pdc by default).",
+    "decompile": "Pseudocode of a function (Ghidra decompiler via r2ghidra pdg when installed, else radare2 pdc).",
     "disasm": "Disassembly of a function.",
     "callees": "Direct call targets of functions.",
     "xrefs_to": "Cross references to addresses.",
@@ -148,6 +150,13 @@ class R2:
             self.proc.wait(timeout=5)
         except Exception:
             self.proc.kill()
+
+
+def pdg_ok(text: str) -> bool:
+    """r2ghidra printed real pseudocode (not an error / usage / nothing)."""
+    if not text.strip() or "Ghidra Decompiler Error" in text:
+        return False
+    return "{" in text and "}" in text
 
 
 def fn_addr(entry) -> int:
@@ -426,7 +435,28 @@ class Server:
         cmd = os.environ.get("R2IDA_DECOMPILER", "pdc")
         if cmd not in ("pdc", "pdg", "pdd", "pdda", "pdgo"):
             cmd = "pdc"
-        text = d.r2.cmd("%s @ %d" % (cmd, f["addr"])).rstrip("\n")
+        note = None
+        if cmd.startswith("pdg") and getattr(d, "pdg_broken", False):
+            note = "r2ghidra crashed radare2 earlier in this session"
+            cmd = "pdc"
+        try:
+            text = d.r2.cmd("%s @ %d" % (cmd, f["addr"])).rstrip("\n")
+        except RuntimeError:
+            if not cmd.startswith("pdg"):
+                raise
+            # r2ghidra took radare2 down: reopen the database, stay on pdc
+            d = self._reopen(d)
+            d.pdg_broken = True
+            note = "r2ghidra crashed radare2 (database reopened)"
+            cmd, text = "pdc", ""
+        if cmd.startswith("pdg") and not pdg_ok(text):
+            first = next((ln.strip() for ln in text.split("\n") if ln.strip()), "")
+            note = "r2ghidra %s failed%s" % (cmd, (": " + first[:200]) if first else " (no output)")
+            cmd, text = "pdc", ""
+        if note is not None:
+            text = d.r2.cmd("pdc @ %d" % f["addr"]).rstrip("\n")
+            if text.strip():
+                text = "/* %s; radare2 pdc output follows */\n%s" % (note.replace("*/", "* /"), text)
         if not text.strip():
             return {"code": None, "error": "radare2 %s produced no output" % cmd, "cursor": {"done": True}}
         all_lines = text.split("\n")
@@ -434,8 +464,20 @@ class Server:
         count = int(args.get("max_lines", 100) or 100)
         page = all_lines[offset:offset + count]
         cursor = {"next": offset + count} if offset + count < len(all_lines) else {"done": True}
-        return {"code": "\n".join(page), "cursor": cursor, "line_count": len(page),
-                "total_lines": len(all_lines)}
+        out = {"code": "\n".join(page), "cursor": cursor, "line_count": len(page),
+               "total_lines": len(all_lines), "decompiler": cmd}
+        if note is not None:
+            out["fallback_reason"] = note
+        return out
+
+    def _reopen(self, d):
+        try:
+            d.r2.close()
+        except Exception:  # noqa: BLE001
+            pass
+        nd = Database(d.session_id, d.input_path)
+        self.dbs[d.session_id] = nd
+        return nd
 
     def t_xrefs_to(self, args):
         d = self.db(args)

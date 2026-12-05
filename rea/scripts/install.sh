@@ -6,27 +6,38 @@
 #   sh install.sh --bundle FILE        install an already downloaded bundle (offline)
 #   sh install.sh --with-frida         also install Frida 16.1.4 (release frida-v16.1.4)
 #   sh install.sh --no-apk             skip `apk add` (packages already present)
+#   sh install.sh --r2ghidra FILE      use an already downloaded r2ghidra tarball
+#   sh install.sh --no-r2ghidra        skip r2ghidra (or REA_ISH_NO_R2GHIDRA=1)
 #
-# Installs to /opt/rea-ish and links /usr/local/bin/rea-ish.
+# Installs to /opt/rea-ish and links /usr/local/bin/rea-ish. Also installs the
+# r2ghidra decompiler plugin (radare2 `pdg`) into radare2's system plugin dir
+# when Alpine's radare2 is 5.9.8; its file list is /usr/share/doc/rea-r2ghidra/FILES.
 set -eu
 
-REA_ISH_VERSION=7.0.0-ish.1
+REA_ISH_VERSION=7.0.0-ish.2
 REPO=doimty/minis-ish
 TAG=rea-v$REA_ISH_VERSION
 NAME=rea-ish-$REA_ISH_VERSION-alpine3.21-aarch64.tar.zst
 BASE=https://github.com/$REPO/releases/download/$TAG
 FRIDA_TAG=frida-v16.1.4
+R2GHIDRA_R2_VERSION=5.9.8
+R2G_NAME=rea-r2ghidra-$R2GHIDRA_R2_VERSION-alpine3.21-aarch64.tar.zst
 
 bundle=
 with_frida=
 use_apk=1
+r2g_file=
+with_r2ghidra=1
+[ "${REA_ISH_NO_R2GHIDRA:-}" = 1 ] && with_r2ghidra=
 while [ $# -gt 0 ]; do
   case $1 in
     --bundle) bundle=$2; shift 2 ;;
     --with-frida) with_frida=1; shift ;;
     --no-apk) use_apk=; shift ;;
+    --r2ghidra) r2g_file=$2; shift 2 ;;
+    --no-r2ghidra) with_r2ghidra=; shift ;;
     --yes|-y) shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -95,6 +106,49 @@ if [ -n "$with_frida" ]; then
     [ -n "$inst" ] || die "frida bundle has no install.sh; install Frida per https://github.com/$REPO/tree/main/frida"
     sh "$inst"
   fi
+fi
+
+# --- r2ghidra: Ghidra decompiler as a native radare2 plugin (pdg) -------------
+# r2 plugins must match radare2's ABI: the tarball is built against Alpine
+# 3.21's radare2 5.9.8 and is skipped for any other radare2.
+install_r2ghidra() {
+  r2v=$(r2 -H R2_VERSION 2>/dev/null || true)
+  if [ "$r2v" != "$R2GHIDRA_R2_VERSION" ]; then
+    say "warning: radare2 ${r2v:-not found}, r2ghidra is built for $R2GHIDRA_R2_VERSION: skipped (pseudocode stays pdc)"
+    return 0
+  fi
+  f=$r2g_file
+  if [ -z "$f" ]; then
+    for d in "$(dirname "$bundle")" "$(cd "$(dirname "$0")" && pwd)"; do
+      if [ -f "$d/$R2G_NAME" ]; then f=$d/$R2G_NAME; break; fi
+    done
+  fi
+  if [ -z "$f" ]; then
+    say "download $BASE/$R2G_NAME"
+    curl -fL --retry 3 -o "$tmp/$R2G_NAME" "$BASE/$R2G_NAME" || { say "warning: r2ghidra download failed: skipped"; return 0; }
+    [ -f "$tmp/SHA256SUMS" ] || curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$BASE/SHA256SUMS" || die "cannot fetch SHA256SUMS"
+    (cd "$tmp" && grep " $R2G_NAME\$" SHA256SUMS | sha256sum -c -) || die "r2ghidra checksum mismatch"
+    f=$tmp/$R2G_NAME
+  elif [ -f "$(dirname "$f")/SHA256SUMS" ] && grep -q " $(basename "$f")\$" "$(dirname "$f")/SHA256SUMS"; then
+    (cd "$(dirname "$f")" && grep " $(basename "$f")\$" SHA256SUMS | sha256sum -c -) || die "r2ghidra checksum mismatch"
+  fi
+  [ -f "$f" ] || die "r2ghidra tarball not found: $f"
+  if [ -f /usr/share/doc/rea-r2ghidra/FILES ]; then
+    say "replace existing r2ghidra"
+    xargs rm -f < /usr/share/doc/rea-r2ghidra/FILES 2>/dev/null || true
+  fi
+  say "extract $(basename "$f")"
+  zstd -dc "$f" | tar -C / -xf - || die "r2ghidra extraction failed"
+  if r2 -q -c 'Lc' malloc://16 2>/dev/null | grep -qi ghidra; then
+    say "r2ghidra: ok (radare2 pdg; rea-ish uses it unless R2IDA_DECOMPILER is set)"
+  else
+    say "warning: r2ghidra installed but radare2 does not list it (Lc); pseudocode stays pdc"
+  fi
+}
+if [ -n "$with_r2ghidra" ]; then
+  install_r2ghidra
+else
+  say "r2ghidra skipped (--no-r2ghidra / REA_ISH_NO_R2GHIDRA=1)"
 fi
 
 say "install the REA skill (~/.agents/skills/reverse-engineer-anything)"

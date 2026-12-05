@@ -21,7 +21,20 @@ Modifications (2026, doimty):
   - overlay/ish/frida-shim: `frida` module shim backed by the frida 16.1.4
     Python bindings.
   - overlay/ish/bin/rea-ish, hidden-tools.txt, tests/: launcher, tool
-    filtering and tests for the ish profile.
+    filtering and tests for the ish profile; pseudocode through r2ghidra
+    (pdg) when installed, with a pdc fallback in r2_ida_mcp.py.
+  - scripts/build-r2ghidra.sh: builds r2ghidra for Alpine 3.21's radare2.
+
+Third-party programs distributed as a separate release asset
+(rea-r2ghidra-<r2ver>-alpine3.21-aarch64.tar.zst), unmodified, built from
+source by scripts/build-r2ghidra.sh:
+  r2ghidra   https://github.com/radareorg/r2ghidra (tag 5.9.8)
+             GNU Lesser General Public License v3.0 (LGPL-3.0)
+  Ghidra decompiler and SLEIGH processor specifications, via
+             https://github.com/radareorg/ghidra-native (from NSA's Ghidra,
+             https://github.com/NationalSecurityAgency/ghidra)
+             Apache License 2.0
+  Their license texts are installed in /usr/share/doc/rea-r2ghidra/.
 
 Third-party programs used at run time but not distributed by this directory:
   radare2 (LGPL-3.0), Frida (wxWindows Library Licence 3.1), Node.js (MIT),

@@ -31,7 +31,9 @@ defaults:
     shell: bash -eo pipefail {0}
 
 jobs:
-  build:
+  # r2ghidra (Ghidra's C++ decompiler as a native radare2 plugin, `pdg`) for
+  # Alpine 3.21's radare2 5.9.8 package; SLEIGH specs for AARCH64, ARM, x86.
+  r2ghidra:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -41,10 +43,65 @@ jobs:
         id: v
         run: |
           . rea/UPSTREAM
+          echo "name=rea-r2ghidra-$R2GHIDRA_R2_VERSION-alpine3.21-aarch64.tar.zst" >> "$GITHUB_OUTPUT"
+
+      - name: Cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: out/r2ghidra/${{ steps.v.outputs.name }}
+          key: r2ghidra-${{ hashFiles('rea/UPSTREAM', 'rea/scripts/build-r2ghidra.sh') }}
+
+      - name: Build r2ghidra in alpine:3.21
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e GITHUB_SHA -e GITHUB_SERVER_URL -e GITHUB_REPOSITORY -e OUT=/w/out/r2ghidra \
+            alpine:3.21 sh -euc 'sh rea/scripts/build-r2ghidra.sh' 2>&1 | tee r2ghidra-build.log
+          sudo chown -R "$(id -u):$(id -g)" out
+
+      - name: Test pdg in a fresh alpine:3.21 (aarch64, x86-64, x86, Thumb)
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v "$GITHUB_WORKSPACE:/w" -w /root -e OUT=/w/out/r2ghidra-test \
+            alpine:3.21 sh -euc 'sh /w/rea/scripts/test-r2ghidra.sh "/w/out/r2ghidra/${{ steps.v.outputs.name }}"' 2>&1 | tee r2ghidra-test.log
+          grep -q '^ALL R2GHIDRA CHECKS PASSED$' r2ghidra-test.log
+          ls -la out/r2ghidra
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rea-r2ghidra
+          path: |
+            out/r2ghidra/
+            r2ghidra-build.log
+            r2ghidra-test.log
+          if-no-files-found: warn
+
+  build:
+    needs: r2ghidra
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the r2ghidra tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: rea-r2ghidra
+          path: r2g
+
+      - name: Version
+        id: v
+        run: |
+          . rea/UPSTREAM
           echo "version=$REA_ISH_VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=rea-v$REA_ISH_VERSION" >> "$GITHUB_OUTPUT"
           echo "upstream=$REA_UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$REA_UPSTREAM_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "r2g=rea-r2ghidra-$R2GHIDRA_R2_VERSION-alpine3.21-aarch64.tar.zst" >> "$GITHUB_OUTPUT"
+          echo "r2ghidra=$R2GHIDRA_TAG" >> "$GITHUB_OUTPUT"
 
       # REA's source build (TypeScript compile, skill metadata) requires the
       # Node release pinned in upstream .nvmrc; the npm pack output is pure JS.
@@ -66,6 +123,8 @@ jobs:
               sh rea/scripts/bundle-alpine.sh "out/rea/rea-agents-${{ steps.v.outputs.version }}.tgz"
             ' 2>&1 | tee -a build.log
           sudo chown -R "$(id -u):$(id -g)" out
+          # install.sh picks up the r2ghidra tarball next to the bundle
+          cp "r2g/out/r2ghidra/${{ steps.v.outputs.r2g }}" out/rea/
           ls -la out/rea
 
       - name: Test the bundle in a fresh alpine:3.21
@@ -97,7 +156,7 @@ jobs:
           set -eu
           mkdir -p dist
           V=${{ steps.v.outputs.version }}
-          cp "out/rea/rea-ish-$V-alpine3.21-aarch64.tar.zst" "out/rea/rea-agents-$V.tgz" dist/ 2>/dev/null || true
+          cp "out/rea/rea-ish-$V-alpine3.21-aarch64.tar.zst" "out/rea/rea-agents-$V.tgz" "out/rea/${{ steps.v.outputs.r2g }}" dist/ 2>/dev/null || true
           cp rea/scripts/install.sh rea/minis/mcp-stdio.json rea/minis/mcp-http.json dist/
           (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
 
@@ -111,6 +170,7 @@ jobs:
             build.log
             test.log
             test-frida.log
+            r2g/r2ghidra-test.log
             out/test/
             out/test-frida/
           if-no-files-found: warn
@@ -132,10 +192,13 @@ jobs:
           {
             echo "REA（rea-agents）${{ steps.v.outputs.upstream }} 的 Minis Root / iSH 适配版（Alpine 3.21 aarch64，musl），作为 MCP 服务器给 Minis 使用。说明见 [rea/README.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/rea/README.md)。"
             echo
-            echo "- 静态分析：radare2（通过 ida-pro-mcp 协议接入 REA 的 IDA provider）；动态：Frida 16.1.4（\`sh install.sh --with-frida\`，需手机 frida-server 16.1.4）"
-            echo "- 安装：\`sh install.sh\`（在线）或 \`sh install.sh --bundle rea-ish-$V-alpine3.21-aarch64.tar.zst\`（离线）"
-            echo "- CI 冒烟测试通过，stdio MCP 列出 $tools 个工具（未装 Frida 客户端）/ $tools_frida 个（装了 Frida 16.1.4 客户端）；Frida 只对 mock 测试过。尚未在真机 iSH 上测试。"
-            echo "- 上游：[morluto/rea](https://github.com/morluto/rea) \`${{ steps.v.outputs.upstream }}\`（\`${{ steps.v.outputs.commit }}\`），MIT"
+            # this version's section of rea/CHANGES.md
+            awk -v v="## $V" '$0 == v {on=1; next} on && /^## / {exit} on' rea/CHANGES.md
+            echo
+            echo "- 静态分析：radare2（通过 ida-pro-mcp 协议接入 REA 的 IDA provider），伪代码默认用 r2ghidra（Ghidra 反编译器，radare2 原生插件 \`pdg\`，无 JVM，${{ steps.v.outputs.r2ghidra }}），失败时回退 \`pdc\`；动态：Frida 16.1.4（\`sh install.sh --with-frida\`，需手机 frida-server 16.1.4）"
+            echo "- 安装：\`sh install.sh\`（在线，默认连同 r2ghidra；\`--no-r2ghidra\` 跳过）或 \`sh install.sh --bundle rea-ish-$V-alpine3.21-aarch64.tar.zst\`（离线，r2ghidra 包放在同一目录）"
+            echo "- CI 冒烟测试通过，stdio MCP 列出 $tools 个工具（未装 Frida 客户端）/ $tools_frida 个（装了 Frida 16.1.4 客户端）；Frida shim 的会话/脚本流程用 mock 测试，真实 Frida 16.1.4 客户端在 CI 中能加载并枚举本机设备，但从未连接真实 frida-server。尚未在真机 iSH 上测试。"
+            echo "- 上游：[morluto/rea](https://github.com/morluto/rea) \`${{ steps.v.outputs.upstream }}\`（\`${{ steps.v.outputs.commit }}\`），MIT；[radareorg/r2ghidra](https://github.com/radareorg/r2ghidra) \`${{ steps.v.outputs.r2ghidra }}\`，LGPL-3.0（含 Ghidra 反编译器，Apache-2.0）"
             echo "- 构建：run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})，源码 \`rea/\` @ \`${GITHUB_SHA}\`"
             echo
             echo '```'
