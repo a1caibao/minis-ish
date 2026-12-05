@@ -158,7 +158,7 @@
   },
   "john": {
    "batch": "big",
-   "apk": "john",
+   "apk": "john python3",
    "setup": "",
    "certs": false
   },
@@ -683,8 +683,8 @@
   },
   "lld": {
    "group": "llvm",
-   "pkg": "lld-libs",
-   "module": "liblldELF.so",
+   "pkg": "lld",
+   "module": "/usr/bin/lld",
    "workload": "big/llvm_train.sh",
    "ok": "llvm-train-ok",
    "min": 300,
