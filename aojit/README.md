@@ -14,6 +14,9 @@ AOJIT 镜像是 iSH ARM64 JIT 对某个 guest 模块（ELF 可执行文件或 .s
   ish 源码打上与 App 相同的补丁系列 `aojit/ish-patches/`（= MinisRoot `deps/ish-patches/`，按文件名顺序 `git apply`，同 `deps/build_ish.sh`），
   `images.json` 的 `ish.patches_sha256` 是这些补丁按顺序拼接后的 sha256（= MinisRoot `deps/ish/.minis-ish-patches`），不一致则构建失败。
   **MinisRoot 改了 `deps/ish-patches` 就要同步复制到这里并更新 `patches_sha256`。**
+  只改 JIT 以外代码的补丁不改变 abi，已发布的镜像仍然有效，不必重录：例如 0003（`/dev/fd`、`/proc/<pid>/fd/<n>` 魔法链接，
+  2026-12-06）只动 fs/ 和 main.c，aojit-bd14aa62 是用 0001+0002（sha256 3a109c0f…）录的，release 的 `manifest.json` 仍记 3a109c0f，
+  与新内核（af883380…）同 abi。0003 起录制器的根文件系统也有 `/dev/fd`，`core/bash_script.sh` 的探测会走进程替换分支（降级分支保留）。
   另外为适应 GitHub runner，只加了 `-Dc_args=-U_FORTIFY_SOURCE`、把 runner 主机名改短、
   并用 allow-jit 等 entitlement 对 CLI 做 ad-hoc 签名（来自 MinisRoot 的 aojit-pilot 经验）。
 - abi：`/proc/ish/jit` 的 `abi xxxxxxxx`，每个任务都会读取并与镜像头比对，写进 `manifest.json` 和 Release 名。

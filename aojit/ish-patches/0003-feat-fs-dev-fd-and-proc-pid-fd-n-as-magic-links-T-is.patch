@@ -1,0 +1,654 @@
+From 2c41c7d8080957b2fccd983d6c757199a6872923 Mon Sep 17 00:00:00 2001
+From: doimty <78968666+doimty@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 23:14:15 +0000
+Subject: [PATCH] feat(fs): /dev/fd and /proc/<pid>/fd/<n> as magic links
+ (T-ish-devfd)
+
+bash process substitution `<(cmd)` / `>(cmd)` hands the command a
+/dev/fd/<n> path of a pipe, and /dev/stdin|stdout|stderr are the same kind
+of path. ish had no /dev/fd, and /proc/<pid>/fd/<n> was an ordinary symlink
+to generic_getpath() of the descriptor: a pipe reads "anon_inode:[unknown]",
+a relative target naming nothing, so opening it gave ENOENT.
+
+- fs/generic.c: when the normal walk of an open ends inside procfs, walk the
+  path again following every link but an fd link; if it names
+  /proc/<pid>/fd/<n> of a pipe end, open a new file description on a dup of
+  its host fd (the access mode must be the end's own, else EACCES: the host
+  pipe is one-way). Sockets and other anonymous objects give ENXIO as on
+  Linux. Path-backed descriptors (files, ttys, proc files) are still opened
+  afresh by their path, as before and as Linux does. stat()/access() through
+  such a link of a pipe report the pipe. O_NOFOLLOW still gives ELOOP.
+- fs/proc.c, fs/proc/pid.c: procfs_fd_link_target() / proc_pid_fd_entry_get()
+  return the retained fd an fd link names (same locking as its readlink).
+- fs/path.c: a walk that followed a procfs symlink (/proc/self, fd links)
+  is no longer stored in the process-wide path cache: within its 100 ms TTL
+  another process asking for the same "/dev/fd/3" or "/proc/self/fd/3" got
+  the first process's pid and descriptor.
+- ish_create_dev_fd_links(): /dev/fd -> /proc/self/fd and
+  /dev/std{in,out,err} -> /proc/self/fd/{0,1,2}, leaving existing entries
+  alone; called by the CLI after mounting /proc (the iOS host calls it where
+  it makes its /dev nodes).
+- tests/host/devfd_test.c: host test (Linux aarch64) on a realfs root with
+  procfs and two hand-built tasks: pipe read and write ends through
+  /dev/fd/N, /proc/self/fd/N, /proc/<pid>/fd/N and /dev/stdin; EACCES,
+  ENXIO, ENOENT, ELOOP cases; stat/access; regular file reopened at offset
+  0; per-process results under the shared path cache.
+
+No JIT, emulator or struct task/cpu change: jit_abi() is unaffected.
+---
+ fs/generic.c            | 157 +++++++++++++++++++++++++++
+ fs/path.c               |  16 ++-
+ fs/proc.c               |  14 +++
+ fs/proc.h               |   5 +
+ fs/proc/pid.c           |  21 ++++
+ fs/stat.c               |   5 +
+ kernel/fs.h             |   3 +
+ main.c                  |   4 +
+ tests/host/devfd_test.c | 235 ++++++++++++++++++++++++++++++++++++++++
+ 9 files changed, 458 insertions(+), 2 deletions(-)
+ create mode 100644 tests/host/devfd_test.c
+
+diff --git a/fs/generic.c b/fs/generic.c
+index 1de7b737..5a742e7a 100644
+--- a/fs/generic.c
++++ b/fs/generic.c
+@@ -9,6 +9,10 @@
+ #include "fs/dev.h"
+ #include "kernel/task.h"
+ #include "kernel/errno.h"
++#include "fs/proc.h"
++#include "fs/real.h"
++#include <fcntl.h>
++#include <unistd.h>
+ 
+ struct mount *find_mount_and_trim_path(char *path) {
+     struct mount *mount = mount_find(path);
+@@ -31,6 +35,109 @@ bool contains_mount_point(const char *path) {
+     return false;
+ }
+ 
++// [T-ish-devfd] /proc/<pid>/fd/<n> (and so /dev/fd/<n>, /dev/stdin, ...) as
++// Linux's "magic link". Before this, the entry was an ordinary symlink to
++// generic_getpath() of the descriptor: fine for a file (the link names its
++// path), but a pipe reads "unknown:[ino]", a relative target that resolves to
++// a name that does not exist, so open("/dev/fd/63") failed with ENOENT and
++// bash process substitution `<(cmd)` / `>(cmd)` could not work at all.
++//
++// The normal path walk still runs first and still opens a path-backed
++// descriptor (file, tty, proc file) afresh by its path, which is what Linux
++// does too (a new open file description of the same file). Only when that walk
++// ends inside procfs - where a pipe's unresolvable target lands - is the path
++// walked again without following the last link; if it names an fd link, that
++// descriptor is returned here (retained; the caller fd_close()s it), else NULL.
++// Costs nothing for paths outside /proc. The second walk follows every link
++// but an fd link itself, so a chain such as /dev/stdin -> /proc/self/fd/0
++// gets there too (each step resolves the last component by hand, at most as
++// many levels as path_normalize allows).
++static struct fd *proc_fd_magic_target(struct fd *at, const char *path_raw) {
++    char cur[MAX_PATH], path[MAX_PATH], link[MAX_PATH];
++    if (strlen(path_raw) >= MAX_PATH)
++        return NULL;
++    strcpy(cur, path_raw);
++    for (int level = 0; level < 6; level++) {
++        if (path_normalize(at, cur, path, N_SYMLINK_NOFOLLOW) < 0)
++            return NULL;
++        char full[MAX_PATH];
++        strcpy(full, path);
++        struct mount *mount = find_mount_and_trim_path(path);
++        struct fd *target = NULL;
++        if (mount->fs == &procfs)
++            target = procfs_fd_link_target(path);
++        mount_release(mount);
++        if (target != NULL)
++            return target;
++        // not an fd link: if it is some other link, go where it points
++        ssize_t n = generic_readlinkat(AT_PWD, full, link, sizeof(link) - 1);
++        if (n < 0)
++            return NULL;
++        link[n] = '\0';
++        if (link[0] == '/') {
++            strcpy(cur, link);
++        } else {
++            char *slash = strrchr(full, '/');
++            *slash = '\0'; // full is normalized, so it has one
++            if (snprintf(cur, sizeof(cur), "%s/%s", full, link) >= (int) sizeof(cur))
++                return NULL;
++        }
++        at = AT_PWD;
++    }
++    return NULL;
++}
++
++// A new descriptor for the object a magic link names, opened with `flags`.
++// Only descriptors without a path get here (adhoc fds). A pipe end is reopened
++// as a new open file description on a dup of its host fd, like Linux, which
++// opens the pipe inode again; the host pipe is one-way, so the access mode must
++// be the end's own (a read end cannot be reopened for writing): EACCES
++// otherwise. Sockets give ENXIO as on Linux, and so do the other anonymous
++// objects (eventfd, epoll, timerfd, pidfd), which have no open of their own.
++// Returns NULL when `target` is path-backed (the caller opens the path).
++static struct fd *proc_fd_magic_reopen(struct fd *target, int flags) {
++    if (!is_adhoc_fd(target))
++        return NULL;
++    struct fd *fd;
++    mode_t_ type = target->stat.mode & S_IFMT;
++    if (S_ISSOCK(type) || !S_ISFIFO(type) || target->ops != &realfs_fdops || target->real_fd < 0) {
++        fd = ERR_PTR(_ENXIO);
++        goto out;
++    }
++    if (flags & O_DIRECTORY_) {
++        fd = ERR_PTR(_ENOTDIR);
++        goto out;
++    }
++    int host = fcntl(target->real_fd, F_GETFL);
++    if (host < 0) {
++        fd = ERR_PTR(errno_map());
++        goto out;
++    }
++    int want = flags & O_RDWR_ ? O_RDWR : flags & O_WRONLY_ ? O_WRONLY : O_RDONLY;
++    if (want != (host & O_ACCMODE)) {
++        fd = ERR_PTR(_EACCES);
++        goto out;
++    }
++    int real_fd = fcntl(target->real_fd, F_DUPFD_CLOEXEC, 0);
++    if (real_fd < 0) {
++        fd = ERR_PTR(errno_map());
++        goto out;
++    }
++    fd = adhoc_fd_create(&realfs_fdops);
++    if (fd == NULL) {
++        close(real_fd);
++        fd = ERR_PTR(_ENOMEM);
++        goto out;
++    }
++    fd->real_fd = real_fd;
++    fd->stat = target->stat;
++    fd->type = target->type;
++    fd->flags = flags;
++out:
++    fd_close(target);
++    return fd;
++}
++
+ struct fd *generic_openat(struct fd *at, const char *path_raw, int flags, int mode) {
+     if (flags & O_RDWR_ && flags & O_WRONLY_)
+         return ERR_PTR(_EINVAL);
+@@ -47,6 +154,15 @@ struct fd *generic_openat(struct fd *at, const char *path_raw, int flags, int mo
+     if (err < 0)
+         return ERR_PTR(err);
+     struct mount *mount = find_mount_and_trim_path(path);
++    if (mount->fs == &procfs && !(flags & O_NOFOLLOW_)) {
++        // [T-ish-devfd] /proc/<pid>/fd/<n> of a pipe: see proc_fd_magic_target
++        struct fd *target = proc_fd_magic_target(at, path_raw);
++        struct fd *magic = target ? proc_fd_magic_reopen(target, flags) : NULL;
++        if (magic != NULL) {
++            mount_release(mount);
++            return magic;
++        }
++    }
+     struct fd *fd = mount->fs->open(mount, path, flags, mode);
+     if (IS_ERR(fd)) {
+         // if an error happens after this point, fd_close will release the
+@@ -151,6 +267,23 @@ int generic_getpath(struct fd *fd, char *buf) {
+     return 0;
+ }
+ 
++// [T-ish-devfd] stat() through a magic link to a descriptor without a path
++// (a pipe) stats that descriptor, as Linux does. Returns 1 when it did (err
++// in *err), 0 when the caller should stat the path it resolved.
++int proc_fd_magic_stat(struct fd *at, const char *path_raw, struct statbuf *stat, int *err) {
++    struct fd *target = proc_fd_magic_target(at, path_raw);
++    if (target == NULL)
++        return 0;
++    int done = 0;
++    if (is_adhoc_fd(target)) {
++        memset(stat, 0, sizeof(*stat));
++        *err = target->mount->fs->fstat(target, stat);
++        done = 1;
++    }
++    fd_close(target);
++    return done;
++}
++
+ int generic_accessat(struct fd *dirfd, const char *path_raw, int mode) {
+     char path[MAX_PATH];
+     int err = path_normalize(dirfd, path_raw, path, N_SYMLINK_FOLLOW);
+@@ -159,6 +292,12 @@ int generic_accessat(struct fd *dirfd, const char *path_raw, int mode) {
+ 
+     struct mount *mount = find_mount_and_trim_path(path);
+     struct statbuf stat = {};
++    if (mount->fs == &procfs && proc_fd_magic_stat(dirfd, path_raw, &stat, &err)) {
++        mount_release(mount);
++        if (err < 0)
++            return err;
++        return access_check(&stat, mode);
++    }
+     err = mount->fs->stat(mount, path, &stat);
+     mount_release(mount);
+     if (err < 0)
+@@ -354,3 +493,21 @@ int generic_seek(struct fd *fd, off_t_ off, int whence, size_t size) {
+     }
+     return 0;
+ }
++
++// [T-ish-devfd] The /dev links Linux userspace expects for descriptors:
++// /dev/fd -> /proc/self/fd and /dev/stdin|stdout|stderr -> /proc/self/fd/0|1|2.
++// Called by the host once the root fs and /proc are mounted, as `current`.
++// An entry that already exists (link, file or directory) is left as it is.
++void ish_create_dev_fd_links(void) {
++    static const char *const links[][2] = {
++        {"/proc/self/fd", "/dev/fd"},
++        {"/proc/self/fd/0", "/dev/stdin"},
++        {"/proc/self/fd/1", "/dev/stdout"},
++        {"/proc/self/fd/2", "/dev/stderr"},
++    };
++    for (unsigned i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
++        struct statbuf stat;
++        if (generic_statat(AT_PWD, links[i][1], &stat, false) == _ENOENT)
++            generic_symlinkat(links[i][0], AT_PWD, links[i][1]);
++    }
++}
+diff --git a/fs/path.c b/fs/path.c
+index ba89615b..2da31d36 100644
+--- a/fs/path.c
++++ b/fs/path.c
+@@ -131,6 +131,14 @@ static void path_cache_set(const char *full_path, int flags, const char *normali
+     unlock(&path_cache_lock);
+ }
+ 
++// [T-ish-devfd] Set by a walk that followed a procfs symlink. Those resolve
++// per process - /proc/self, /proc/thread-self, /proc/<pid>/fd/<n> (so also
++// /dev/fd/<n>, /dev/stdin, ...) - while the cache is shared by every process,
++// so such a result is never cached: another process asking for the same
++// "/dev/fd/0" within the TTL would otherwise be handed this process's pid and
++// descriptor.
++static __thread bool path_walk_followed_proc;
++
+ static int __path_normalize(const char *at_path, const char *path, char *out, int flags, int levels) {
+     // you must choose one
+     if (flags & N_SYMLINK_FOLLOW)
+@@ -226,6 +234,8 @@ static int __path_normalize(const char *at_path, const char *path, char *out, in
+             if (mount->fs->readlink)
+                 res = mount->fs->readlink(mount, possible_symlink, c, MAX_PATH - (c - out));
+             if (res >= 0) {
++                if (mount->fs == &procfs)
++                    path_walk_followed_proc = true;
+                 mount_release(mount);
+                 if (levels >= 5)
+                     return _ELOOP;
+@@ -305,10 +315,12 @@ int path_normalize(struct fd *at, const char *path, char *out, int flags) {
+     if (path_cache_get(full_input, flags, out, gen) == 0)
+         return 0;
+ 
++    path_walk_followed_proc = false;
+     int result = __path_normalize(at != NULL ? at_path : NULL, path, out, flags, 0);
+ 
+-    // Only successful results are cached; an error must be re-derived.
+-    if (result == 0)
++    // Only successful results are cached; an error must be re-derived. Nor is
++    // one that went through a per-process procfs link (see above).
++    if (result == 0 && !path_walk_followed_proc)
+         path_cache_set(full_input, flags, out, gen);
+ 
+     return result;
+diff --git a/fs/proc.c b/fs/proc.c
+index f34d1888..09844430 100644
+--- a/fs/proc.c
++++ b/fs/proc.c
+@@ -266,6 +266,20 @@ static ssize_t proc_readlink(struct mount *UNUSED(mount), const char *path, char
+     return bufsize;
+ }
+ 
++// [T-ish-devfd] The fd a procfs path names when it is a /<pid>/fd/<n> link
++// (path relative to the procfs mount, as find_mount_and_trim_path leaves it),
++// retained; NULL for any other path. See proc_pid_fd_entry_get.
++struct fd *procfs_fd_link_target(const char *path) {
++    struct proc_entry entry = {0};
++    if (proc_lookup(path, &entry) < 0)
++        return NULL;
++    struct fd *fd = NULL;
++    if (S_ISLNK(proc_entry_mode(&entry)))
++        fd = proc_pid_fd_entry_get(&entry);
++    proc_entry_cleanup(&entry);
++    return fd;
++}
++
+ static int proc_unlink(struct mount *UNUSED(mount), const char *path) {
+     struct proc_entry entry = {0};
+     int err = proc_lookup(path, &entry);
+diff --git a/fs/proc.h b/fs/proc.h
+index 88d08b55..09e59581 100644
+--- a/fs/proc.h
++++ b/fs/proc.h
+@@ -70,6 +70,11 @@ void proc_entry_getname(struct proc_entry *entry, char *buf);
+ int proc_entry_stat(struct proc_entry *entry, struct statbuf *stat);
+ void proc_entry_cleanup(struct proc_entry *entry);
+ 
++// [T-ish-devfd] /proc/<pid>/fd/<n> as a magic link (fs/generic.c)
++struct fd;
++struct fd *proc_pid_fd_entry_get(struct proc_entry *entry);
++struct fd *procfs_fd_link_target(const char *path);
++
+ void free_string_array(char **array);
+ 
+ bool proc_dir_read(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry);
+diff --git a/fs/proc/pid.c b/fs/proc/pid.c
+index 2920f525..d00b59a2 100644
+--- a/fs/proc/pid.c
++++ b/fs/proc/pid.c
+@@ -360,6 +360,27 @@ static int proc_pid_fd_readlink(struct proc_entry *entry, char *buf) {
+     return err;
+ }
+ 
++// [T-ish-devfd] What a /proc/<pid>/fd/<n> entry refers to, for the open and
++// stat paths that give these links Linux's "magic link" meaning (fs/generic.c
++// proc_fd_magic_target). Returns NULL when the entry is not an fd link or the
++// task or the descriptor is gone, else a retained fd the caller must
++// fd_close(). Same locking as proc_pid_fd_readlink: the fd is retained under
++// files->lock and both files->lock and pids_lock are dropped before return.
++struct fd *proc_pid_fd_entry_get(struct proc_entry *entry) {
++    if (entry->meta != &proc_pid_fd)
++        return NULL;
++    struct task *task = proc_get_task(entry);
++    if (task == NULL)
++        return NULL;
++    lock(&task->files->lock);
++    struct fd *fd = fdtable_get(task->files, entry->fd);
++    if (fd != NULL)
++        fd = fd_retain(fd);
++    unlock(&task->files->lock);
++    proc_put_task(task); // releases pids_lock
++    return fd;
++}
++
+ static int proc_pid_exe_readlink(struct proc_entry *entry, char *buf) {
+     struct task *task = proc_get_task(entry);
+     if (task == NULL)
+diff --git a/fs/stat.c b/fs/stat.c
+index 33f0234f..59f9444e 100644
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -62,6 +62,11 @@ int generic_statat(struct fd *at, const char *path_raw, struct statbuf *stat, bo
+     if (err < 0)
+         return err;
+     struct mount *mount = find_mount_and_trim_path(path);
++    // [T-ish-devfd] stat("/dev/fd/63") of a pipe: see fs/generic.c
++    if (follow_links && mount->fs == &procfs && proc_fd_magic_stat(at, path_raw, stat, &err)) {
++        mount_release(mount);
++        return err;
++    }
+     memset(stat, 0, sizeof(*stat));
+     err = mount->fs->stat(mount, path, stat);
+     mount_release(mount);
+diff --git a/kernel/fs.h b/kernel/fs.h
+index 0e9c2103..f0f499f0 100644
+--- a/kernel/fs.h
++++ b/kernel/fs.h
+@@ -178,6 +178,9 @@ struct mount *find_mount_and_trim_path(char *path);
+ struct fd *adhoc_fd_create(const struct fd_ops *ops);
+ // this is for the "wtf is apple smoking" section
+ bool is_adhoc_fd(struct fd *fd);
++// [T-ish-devfd] fs/generic.c
++int proc_fd_magic_stat(struct fd *at, const char *path_raw, struct statbuf *stat, int *err);
++void ish_create_dev_fd_links(void);
+ 
+ // filesystems
+ extern const struct fs_ops procfs;
+diff --git a/main.c b/main.c
+index 9ae29064..98f5e58e 100644
+--- a/main.c
++++ b/main.c
+@@ -496,5 +496,9 @@ int main(int argc, char *const argv[]) {
+     }
+     do_mount(&procfs, "proc", "/proc", "", 0);
+     do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
++    // [T-ish-devfd] /dev/fd and /dev/std{in,out,err} as on Linux (udev/devtmpfs
++    // makes them there); /proc/<pid>/fd/<n> opens the descriptor itself
++    // (fs/generic.c), so bash `<(cmd)` works. Existing entries are left alone.
++    ish_create_dev_fd_links();
+     task_run_current();
+ }
+diff --git a/tests/host/devfd_test.c b/tests/host/devfd_test.c
+new file mode 100644
+index 00000000..41af0aa7
+--- /dev/null
++++ b/tests/host/devfd_test.c
+@@ -0,0 +1,235 @@
++// [T-ish-devfd] Host-side test for /dev/fd and the /proc/<pid>/fd/<n> magic
++// link (fs/generic.c proc_fd_magic_*, fs/path.c path_walk_followed_proc). Not
++// a guest test: it mounts a realfs root (a host temp dir) and procfs, builds
++// two guest tasks by hand and drives generic_open / generic_statat on the
++// build host, the way sys_openat / sys_stat do.
++//
++// Build (from a meson build dir that compiled libish.a.p objects):
++//   P=libish.a.p; cc -O1 -I<ish> -I. -o /tmp/devfd $(dirname $0)/devfd_test.c \
++//     $P/*.c.o -static -Wl,--unresolved-symbols=ignore-all -lpthread && /tmp/devfd
++// (Linux; fs_fake.c / fs_netlink.c do not build there and are not needed.
++//  The unresolved symbols belong to code this test never calls.)
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include "kernel/calls.h"
++#include "kernel/fs.h"
++#include "kernel/task.h"
++#include "fs/fd.h"
++#include "fs/real.h"
++#include "fs/path.h"
++#include "kernel/init.h"
++#include <sys/socket.h>
++#include <signal.h>
++
++// fs/fake.c does not build on Linux; realfs_getpath asks it about bind mounts
++bool fakefs_bind_mount_resolve_path(const char *host_path, char *out, size_t out_size) {
++    (void) host_path; (void) out; (void) out_size;
++    return false;
++}
++
++static int fails;
++#define CHECK(c, m) do { if (!(c)) { printf("FAIL %s\n", m); fails++; } else printf("ok   %s\n", m); } while (0)
++
++static struct task *make_task(void) {
++    struct task *task = task_create_(NULL);
++    struct tgroup *group = calloc(1, sizeof(*group));
++    list_init(&group->threads);
++    lock_init(&group->lock);
++    group->leader = task;
++    group->limits[RLIMIT_NOFILE_] = (struct rlimit_) {1024, 1024}; // f_install checks it
++    list_add(&group->threads, &task->group_links);
++    task->group = group;
++    task->tgid = task->pid;
++    task->sighand = sighand_new();
++    task->files = fdtable_new(3);
++    task->fs = fs_info_new();
++    task->fs->umask = 0022;
++    struct task *old = current;
++    current = task;
++    task->fs->root = generic_open("/", O_RDONLY_, 0);
++    task->fs->pwd = fd_retain(task->fs->root);
++    current = old;
++    return task;
++}
++
++// fs/pipe.c pipe_f_create, with a chosen file type
++static fd_t install_host_fd(int real_fd, mode_t_ type) {
++    struct fd *fd = adhoc_fd_create(&realfs_fdops);
++    fd->real_fd = real_fd;
++    fd->stat.mode = type | 0660;
++    return f_install(fd, 0);
++}
++
++static ssize_t rd(struct fd *fd, char *buf, size_t n) {
++    ssize_t r = fd->ops->read(fd, buf, n - 1);
++    buf[r > 0 ? r : 0] = '\0';
++    return r;
++}
++
++int main(void) {
++    setvbuf(stdout, NULL, _IONBF, 0);
++    signal(SIGPIPE, SIG_IGN); // as ish does (kernel/init.c)
++    char root[] = "/tmp/devfd-root-XXXXXX";
++    if (!mkdtemp(root)) { perror("mkdtemp"); return 2; }
++    char p[600];
++    snprintf(p, sizeof p, "%s/dev", root); mkdir(p, 0755);
++    snprintf(p, sizeof p, "%s/proc", root); mkdir(p, 0755);
++    snprintf(p, sizeof p, "%s/file", root);
++    FILE *f = fopen(p, "w"); fputs("file-data", f); fclose(f);
++    snprintf(p, sizeof p, "%s/file-a", root);
++    f = fopen(p, "w"); fputs("AAAA", f); fclose(f);
++    snprintf(p, sizeof p, "%s/file-b", root);
++    f = fopen(p, "w"); fputs("BBBB", f); fclose(f);
++
++    CHECK(mount_root(&realfs, root) == 0, "realfs root mounted");
++    struct task *a = make_task();
++    current = a;
++    CHECK(do_mount(&procfs, "proc", "/proc", "", 0) == 0, "procfs mounted");
++
++    ish_create_dev_fd_links();
++    char link[MAX_PATH] = {0};
++    ssize_t n = generic_readlinkat(AT_PWD, "/dev/fd", link, sizeof link - 1);
++    CHECK(n > 0 && strncmp(link, "/proc/self/fd", n) == 0 && n == 13, "/dev/fd -> /proc/self/fd");
++    n = generic_readlinkat(AT_PWD, "/dev/stdin", link, sizeof link - 1);
++    CHECK(n == 15 && strncmp(link, "/proc/self/fd/0", 15) == 0, "/dev/stdin -> /proc/self/fd/0");
++    n = generic_readlinkat(AT_PWD, "/dev/stderr", link, sizeof link - 1);
++    CHECK(n == 15 && strncmp(link, "/proc/self/fd/2", 15) == 0, "/dev/stderr -> /proc/self/fd/2");
++    ish_create_dev_fd_links(); // second boot: existing links are left alone, no error
++    n = generic_readlinkat(AT_PWD, "/dev/fd", link, sizeof link - 1);
++    CHECK(n == 13, "links survive a second ish_create_dev_fd_links");
++
++    // a pipe as fd 0 (bash `cmd <(...)`: the read end; here also /dev/stdin)
++    int pa[2]; pipe(pa);
++    fd_t r0 = install_host_fd(pa[0], S_IFIFO);
++    fd_t w1 = install_host_fd(pa[1], S_IFIFO);
++    CHECK(r0 == 0 && w1 == 1, "pipe ends installed as fd 0 and 1");
++    char buf[64];
++    n = generic_readlinkat(AT_PWD, "/proc/self/fd/0", buf, sizeof buf - 1);
++    buf[n > 0 ? n : 0] = '\0';
++    printf("     readlink /proc/self/fd/0 = %s\n", buf);
++
++    write(pa[1], "via-devfd", 9);
++    struct fd *o = generic_open("/dev/fd/0", O_RDONLY_, 0);
++    CHECK(!IS_ERR(o), "open(/dev/fd/0) of a pipe read end succeeds (was ENOENT)");
++    if (!IS_ERR(o)) {
++        rd(o, buf, sizeof buf);
++        CHECK(strcmp(buf, "via-devfd") == 0, "reading it reads the pipe");
++        CHECK(o->real_fd != pa[0], "it is a new open file description (own host fd)");
++        fd_close(o);
++    }
++    write(pa[1], "via-proc", 8);
++    o = generic_open("/proc/self/fd/0", O_RDONLY_, 0);
++    CHECK(!IS_ERR(o), "open(/proc/self/fd/0) succeeds");
++    if (!IS_ERR(o)) { rd(o, buf, sizeof buf); CHECK(strcmp(buf, "via-proc") == 0, "reads the pipe"); fd_close(o); }
++    char pidpath[64];
++    snprintf(pidpath, sizeof pidpath, "/proc/%d/fd/0", a->pid);
++    write(pa[1], "via-pid", 7);
++    o = generic_open(pidpath, O_RDONLY_, 0);
++    CHECK(!IS_ERR(o), "open(/proc/<pid>/fd/0) succeeds");
++    if (!IS_ERR(o)) { rd(o, buf, sizeof buf); CHECK(strcmp(buf, "via-pid") == 0, "reads the pipe"); fd_close(o); }
++    write(pa[1], "stdin", 5);
++    o = generic_open("/dev/stdin", O_RDONLY_, 0);
++    CHECK(!IS_ERR(o), "open(/dev/stdin) of a pipe succeeds");
++    if (!IS_ERR(o)) { rd(o, buf, sizeof buf); CHECK(strcmp(buf, "stdin") == 0, "reads the pipe"); fd_close(o); }
++
++    // the write end (bash `cmd >(...)`)
++    o = generic_open("/dev/fd/1", O_WRONLY_, 0);
++    CHECK(!IS_ERR(o), "open(/dev/fd/1, O_WRONLY) of a pipe write end succeeds");
++    if (!IS_ERR(o)) {
++        CHECK(o->ops->write(o, "back", 4) == 4, "writing it");
++        n = read(pa[0], buf, sizeof buf - 1); buf[n > 0 ? n : 0] = '\0';
++        CHECK(strcmp(buf, "back") == 0, "the reader of the pipe gets it");
++        fd_close(o);
++    }
++    o = generic_open("/dev/fd/0", O_WRONLY_, 0);
++    CHECK(IS_ERR(o) && PTR_ERR(o) == _EACCES, "read end reopened for writing: EACCES");
++    o = generic_open("/dev/fd/0", O_RDONLY_ | O_NOFOLLOW_, 0);
++    CHECK(IS_ERR(o) && PTR_ERR(o) == _ELOOP, "O_NOFOLLOW on the link still ELOOP");
++
++    struct statbuf st;
++    CHECK(generic_statat(AT_PWD, "/dev/fd/0", &st, true) == 0 && S_ISFIFO(st.mode), "stat(/dev/fd/0) is the FIFO");
++    CHECK(generic_statat(AT_PWD, "/proc/self/fd/0", &st, false) == 0 && S_ISLNK(st.mode), "lstat(/proc/self/fd/0) is still a link");
++    CHECK(generic_accessat(AT_PWD, "/dev/stdin", AC_R) == 0, "access(/dev/stdin, R_OK)");
++
++    // regular file: opened afresh by its path, own offset
++    struct fd *file = generic_open("/file", O_RDONLY_, 0);
++    fd_t fi = f_install(file, 0);
++    file->ops->lseek(file, 5, LSEEK_SET);
++    snprintf(pidpath, sizeof pidpath, "/dev/fd/%d", fi);
++    o = generic_open(pidpath, O_RDONLY_, 0);
++    CHECK(!IS_ERR(o), "open(/dev/fd/N) of a regular file");
++    if (!IS_ERR(o)) { rd(o, buf, sizeof buf); CHECK(strcmp(buf, "file-data") == 0, "fresh open from offset 0"); fd_close(o); }
++
++    // socket / anonymous objects: ENXIO as on Linux
++    int sv[2]; socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
++    fd_t so = install_host_fd(sv[0], S_IFSOCK);
++    snprintf(pidpath, sizeof pidpath, "/dev/fd/%d", so);
++    o = generic_open(pidpath, O_RDWR_, 0);
++    CHECK(IS_ERR(o) && PTR_ERR(o) == _ENXIO, "socket: ENXIO");
++    struct fd *anon = adhoc_fd_create(&realfs_fdops); anon->real_fd = -1;
++    fd_t an = f_install(anon, 0);
++    snprintf(pidpath, sizeof pidpath, "/dev/fd/%d", an);
++    o = generic_open(pidpath, O_RDONLY_, 0);
++    CHECK(IS_ERR(o) && PTR_ERR(o) == _ENXIO, "anon inode: ENXIO");
++    o = generic_open("/dev/fd/77", O_RDONLY_, 0);
++    CHECK(IS_ERR(o) && PTR_ERR(o) == _ENOENT, "closed descriptor: ENOENT");
++
++    // another process, within the path cache TTL: must see its own fd 0
++    write(pa[1], "A", 1);
++    o = generic_open("/dev/fd/0", O_RDONLY_, 0); // A resolves /dev/fd/0 first
++    if (!IS_ERR(o)) fd_close(o);
++    read(pa[0], buf, 1);
++    struct task *b = make_task();
++    current = b;
++    CHECK(b->pid != a->pid, "second task has its own pid");
++    o = generic_open("/dev/fd/0", O_RDONLY_, 0);
++    CHECK(IS_ERR(o) && PTR_ERR(o) == _ENOENT, "task B with no fd 0: ENOENT, not task A's pipe");
++    int pb[2]; pipe(pb);
++    CHECK(install_host_fd(pb[0], S_IFIFO) == 0, "task B: its own pipe as fd 0");
++    write(pb[1], "B-data", 6);
++    write(pa[1], "A-data", 6);
++    o = generic_open("/dev/fd/0", O_RDONLY_, 0);
++    CHECK(!IS_ERR(o), "task B opens /dev/fd/0");
++    if (!IS_ERR(o)) { rd(o, buf, sizeof buf); CHECK(strcmp(buf, "B-data") == 0, "task B reads its own pipe"); fd_close(o); }
++    current = a;
++    o = generic_open("/dev/fd/0", O_RDONLY_, 0);
++    if (!IS_ERR(o)) { rd(o, buf, sizeof buf); CHECK(strcmp(buf, "A-data") == 0, "task A still reads its own"); fd_close(o); }
++    else CHECK(0, "task A reopens /dev/fd/0");
++
++    // the shared path cache must not hand one process another's /dev/fd/N
++    // (same name, resolved by A just before B, well within the 100 ms TTL)
++    struct fd *fa = generic_open("/file-a", O_RDONLY_, 0);
++    fd_t na = f_install(fa, 0);
++    current = b;
++    struct fd *fb = generic_open("/file-b", O_RDONLY_, 0);
++    fd_t nb = -1;
++    while ((nb = f_install(fd_retain(fb), 0)) >= 0 && nb < na) {}
++    CHECK(nb == na, "same fd number in A (file-a) and B (file-b)");
++    char name[32]; snprintf(name, sizeof name, "/dev/fd/%d", na);
++    current = a;
++    o = generic_open(name, O_RDONLY_, 0);
++    if (!IS_ERR(o)) { rd(o, buf, sizeof buf); fd_close(o); }
++    CHECK(strcmp(buf, "AAAA") == 0, "A: /dev/fd/N is file-a");
++    n = generic_readlinkat(AT_PWD, name, link, sizeof link - 1);
++    current = b;
++    o = generic_open(name, O_RDONLY_, 0);
++    buf[0] = 0;
++    if (!IS_ERR(o)) { rd(o, buf, sizeof buf); fd_close(o); }
++    CHECK(strcmp(buf, "BBBB") == 0, "B right after A: /dev/fd/N is file-b (not a cached A result)");
++    snprintf(name, sizeof name, "/proc/self/fd/%d", na);
++    n = generic_readlinkat(AT_PWD, name, link, sizeof link - 1);
++    link[n > 0 ? n : 0] = 0;
++    CHECK(strcmp(link, "/file-b") == 0, "B: readlink /proc/self/fd/N is file-b");
++    current = a;
++    n = generic_readlinkat(AT_PWD, name, link, sizeof link - 1);
++    link[n > 0 ? n : 0] = 0;
++    CHECK(strcmp(link, "/file-a") == 0, "A right after B: readlink is file-a");
++
++    char cmd[700]; snprintf(cmd, sizeof cmd, "rm -rf %s", root); system(cmd);
++    printf(fails ? "FAILED %d\n" : "ALL PASSED\n", fails);
++    return fails != 0;
++}
+-- 
+2.47.3
+

@@ -16,7 +16,7 @@
   "repo": "https://github.com/OpenMinis/ish-arm64.git",
   "commit": "c5c264da19148512167aa493d7bd4e50aae1b74e",
   "patches": "aojit/ish-patches",
-  "patches_sha256": "3a109c0f26b965d98ef68276af5c950dca2fffe419ee982dfd0f1727359e7fee",
+  "patches_sha256": "af8833802404c887ea0923571febf5949df6ea8593f3788112b93c1532d2f1da",
   "patches_note": "same series as MinisRoot deps/ish-patches, applied in name order (deps/build_ish.sh); patches_sha256 = sha256 of the patches concatenated in that order, the value of MinisRoot deps/ish/.minis-ish-patches"
  },
  "alpine": {
