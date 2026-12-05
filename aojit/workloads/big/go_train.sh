@@ -1,5 +1,6 @@
-# Go toolchain recording workload (go, compile, link): build a few modules offline (stdlib only):
-# net/http server+client, encoding/json, regexp, goroutines, tests, vet, a cgo-free static build.
+# Go toolchain recording workload (go, compile, link), light: build one small module offline
+# (stdlib only: encoding/json, strings, sort, sync and their dependencies; no net/http, no cross or
+# -a rebuild of the standard library), run it, go test, gofmt and a stripped release link.
 f() { echo "FAIL go: $*"; }
 export GOPATH=/tmp/gowl/gopath GOCACHE=/tmp/gowl/cache GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0
 W=/tmp/gowl; rm -rf $W; mkdir -p $W/app $W/lib && cd $W/app || exit 1
@@ -14,10 +15,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -30,44 +27,29 @@ type Item struct {
 }
 
 func main() {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		items := make([]Item, 500)
-		for i := range items {
-			items[i] = Item{i, fmt.Sprintf("item-%d", i), []string{"a", "b"}}
-		}
-		json.NewEncoder(w).Encode(items)
-	}))
-	defer srv.Close()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	total := 0
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
-		go func() {
+		go func(g int) {
 			defer wg.Done()
-			resp, err := http.Get(srv.URL)
-			if err != nil {
-				panic(err)
+			items := make([]Item, 500)
+			for i := range items {
+				items[i] = Item{i, fmt.Sprintf("item-%d", i), []string{"a", "b"}}
 			}
-			b, _ := io.ReadAll(resp.Body)
-			var items []Item
-			json.Unmarshal(b, &items)
+			b, _ := json.Marshal(items)
+			var back []Item
+			json.Unmarshal(b, &back)
 			mu.Lock()
-			total += len(items)
+			total += len(back)
 			mu.Unlock()
-		}()
+		}(g)
 	}
 	wg.Wait()
-	re := regexp.MustCompile(`item-(\d+)7$`)
 	words := strings.Fields(strings.Repeat("go build test vet fmt ", 2000))
 	sort.Strings(words)
-	n := 0
-	for i := 0; i < 5000; i++ {
-		if re.MatchString(fmt.Sprintf("item-%d", i)) {
-			n++
-		}
-	}
-	fmt.Println("go-app", total, n, len(words))
+	fmt.Println("go-app", total, len(words))
 }
 G
 cat > main_test.go <<'G'
@@ -91,11 +73,8 @@ func BenchmarkSprintf(b *testing.B) {
 }
 G
 go build -o app . && ./app | grep -q 'go-app 4000' || f "build/run"
-go vet ./... || f vet
 go test -count=1 ./... > /dev/null || f test
 gofmt -l . > /dev/null || f gofmt
 go build -ldflags='-s -w' -trimpath -o app2 . || f "release build"
-GOOS=darwin GOARCH=arm64 go build -o app-darwin . || f "cross build"
-rm -rf $GOCACHE && go build -a -o app3 . || f "rebuild std"
 cd /; rm -rf $W
 echo go-train-ok

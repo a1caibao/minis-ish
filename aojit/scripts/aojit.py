@@ -43,7 +43,13 @@ def plan(batch, images):
     groups = {}
     for n in chosen:
         groups.setdefault(I[n]['group'], []).append(n)
-    inc = [{'group': g, 'images': ' '.join(v), 'batch': G[g]['batch']} for g, v in groups.items()]
+    inc = []
+    for g, v in groups.items():
+        if G[g].get('split'):   # heavy group: one job per image, each with its own job time budget
+            inc += [{'job': f'{g}-{n}' if len(v) > 1 or n != g else g, 'group': g, 'images': n, 'batch': G[g]['batch']}
+                    for n in v]
+        else:
+            inc.append({'job': g, 'group': g, 'images': ' '.join(v), 'batch': G[g]['batch']})
     return {'include': inc}
 
 

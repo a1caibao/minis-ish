@@ -33,11 +33,15 @@ AOJIT 镜像是 iSH ARM64 JIT 对某个 guest 模块（ELF 可执行文件或 .s
 
 ## 清单 `images.json`
 
-- `groups`：一组 = 一个任务 = 一份 rootfs 副本。字段：`batch`（core/tools/big）、`apk`（要装的包）、
+- `groups`：一组 = 一个任务 = 一份 rootfs 副本（`split: true` 的重型组例外：每个镜像一个任务，各有约 5.5 小时预算）。字段：`batch`（core/tools/big）、`apk`（要装的包）、
   `setup`（在 guest 里执行一次的准备命令）、`certs`（在宿主机生成 localhost 证书并放进 `/tmp/aojit/net`）。
 - `images`：一个 ELF 模块一个镜像。字段：`group`、`pkg`（拥有该模块的 apk 包，用来取版本并校验 `apk info -W`）、
   `module`（`ISH_JIT_RECORD_MOD`，模块路径的子串，必须只匹配一个 ELF）、`workload`（`/tmp/aojit/` 下的 guest 脚本）、
-  `ok`（dry run 必须打印的标记）、`min`（翻译数下限）、`bundled`。
+  `ok`（dry run 必须打印的标记）、`min`（翻译数下限）、`bundled`、`timeout`（guest 内每次运行的时限，默认 1800 秒）。
+- 时限（`workloads/_limit.sh`，作为 guest 的 pid 1 运行）：到时杀掉 guest 里其余进程，pid 1 正常退出，ish 写出到此为止的录制，
+  镜像作为部分镜像保留（manifest 里 `"partial": true`，翻译数下限降为 min/4）；dry run 到时则不检查 ok 标记。
+  宿主机上另有 timeout + 900 秒的硬上限兜底。重型镜像（go*、libllvm、lld、nodejs、numpy、pillow*、perl）时限 7200 秒，
+  workload 也改轻（go 只编译一个小模块，不碰 net/http、不交叉编译、不 -a 重编标准库；llvm 只编译一个小模块；node 只做启动、小脚本和一次 npm 安装）。
 - 文件名 `aot_<名>_<版本>.S`，符号 `_ish_aot_module_<名>_<版本>`（`.` `-` 换成 `_`），与 MinisRoot `deps/aot` 的命名一致。
 
 ## workloads

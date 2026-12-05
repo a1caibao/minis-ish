@@ -2,7 +2,7 @@
 # core modules (JSON::PP, Data::Dumper, Digest, Storable, POSIX, List::Util, Time::Piece, File::Find), one-liners.
 f() { echo "FAIL perl: $*"; }
 W=/tmp/perlwl; rm -rf $W; mkdir -p $W && cd $W || exit 1
-perl -e 'srand(1); for (1..100000) { printf "%s [%s] id=%d user=u%03d %s\n", ($_ % 7 ? "INFO" : "WARN"), (rand() < 0.1 ? "ERROR" : "ok"), $_, int(rand(900)), (rand() < 0.5 ? "GET /api/v1/items" : "POST /api/v2/login") }' > log.txt || f gen
+perl -e 'srand(1); for (1..20000) { printf "%s [%s] id=%d user=u%03d %s\n", ($_ % 7 ? "INFO" : "WARN"), (rand() < 0.1 ? "ERROR" : "ok"), $_, int(rand(900)), (rand() < 0.5 ? "GET /api/v1/items" : "POST /api/v2/login") }' > log.txt || f gen
 perl -ne '$c{$1}++ if /user=(u\d+)/; END { print scalar(keys %c), "\n" }' log.txt > /dev/null || f "-ne"
 perl -lane '$s += $F[2] =~ s/id=//r; END { print $s }' log.txt > /dev/null || f "-lane"
 perl -pe 's/(\d+)/<$1>/g; tr/a-z/A-Z/' log.txt | tail -1 > /dev/null || f "-pe"

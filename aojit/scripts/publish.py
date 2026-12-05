@@ -163,6 +163,7 @@ def main():
         images[name] = {k: s[k] for k in ('image', 'batch', 'group', 'file', 'symbol', 'package', 'version', 'bundled',
                                           'module', 'module_match', 'build_id', 'family', 'abi', 'translations',
                                           's_size', 'sha256', 'ios_o_size', 'workload')}
+        images[name]['partial'] = bool(s.get('partial'))
         images[name].update(recorded_at=now, run_id=os.environ.get('GITHUB_RUN_ID'),
                             commit=os.environ.get('GITHUB_SHA'))
     missing = sorted(n for n in M['images'] if n not in images)
@@ -196,7 +197,7 @@ def main():
              f'缺 {len(missing)} 个。用法见仓库 aojit/README.md。', '',
              '| 镜像 | 批次 | 包 | 翻译数 | .S 大小 | build-id |', '|---|---|---|---:|---:|---|']
     for n, i in sorted(images.items(), key=lambda kv: (kv[1]['batch'], kv[0])):
-        lines.append(f"| `{i['file']}` | {i['batch']} | {i['package']}-{i['version']} | {i['translations']} | "
+        lines.append(f"| `{i['file']}`{'（部分）' if i.get('partial') else ''} | {i['batch']} | {i['package']}-{i['version']} | {i['translations']} | "
                      f"{i['s_size'] / 1048576:.1f} MB | `{(i['build_id'] or '-')[:12]}` |")
     if missing:
         lines += ['', '尚未录制：' + ' '.join(f'`{m}`' for m in missing)]

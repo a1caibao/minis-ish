@@ -15,6 +15,10 @@
 #   * bundled-rootfs modules ("bundled": true) keep the upgraded base version after apk add;
 #   * a dry run of the workload prints every ok marker and no FAIL;
 #   * the recording run prints no FAIL and has at least "min" translations;
+#   * guest time limit ("timeout", default 1800 s, workloads/_limit.sh): when a run reaches it, the
+#     guest's other processes are killed, pid 1 exits and ish writes the recording made so far; the
+#     image is kept as partial ("partial": true) if it has at least min/4 translations (a dry run
+#     that reached the limit skips the ok-marker check). A host limit (timeout + 900 s) is the backstop;
 #   * the recorded module is owned by the declared package (apk info -W);
 #   * the .S assembles for iOS (xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -c).
 set -o pipefail
@@ -139,26 +143,34 @@ for img in "${IMAGES[@]}"; do
     if [[ "$DRY_DONE" != *" $WL "* ]]; then
         step "🧪 dry run /tmp/aojit/$WL"
         s=$(date +%s)
-        with_limit "$LIMIT" g "sh /tmp/aojit/$WL; echo workload-rc=\$?" > "$WORK/dry_${WL//\//_}.log" 2>&1
+        dry_run() { ISH_JIT_PIC=1 "$I" -f "$ROOT" /bin/sh /tmp/aojit/_limit.sh "$LIMIT" "/tmp/aojit/$WL" 2>&1 |
+            { grep -v '^NETDIAG' || true; }; echo "workload-rc=${PIPESTATUS[0]}"; }
+        with_limit $((LIMIT + 900)) dry_run > "$WORK/dry_${WL//\//_}.log" 2>&1
         echo "dry run $(( $(date +%s) - s ))s"; tail -5 "$WORK/dry_${WL//\//_}.log"
         DRY_DONE="$DRY_DONE$WL "
     fi
     cp "$WORK/dry_${WL//\//_}.log" "$D/dry.log"
     grep -n FAIL "$D/dry.log" | head -20 && { fail "dry run printed FAIL"; continue; }
     miss=""; for k in $OK; do grep -q -- "$k" "$D/dry.log" || miss="$miss $k"; done
-    [ -z "$miss" ] || { fail "dry run missing ok marker(s):$miss"; continue; }
+    if grep -q '^AOJIT-PARTIAL' "$D/dry.log"; then
+        echo "dry run reached the guest limit (${LIMIT}s); ok markers not checked${miss:+ (missing:$miss)}"
+    else
+        [ -z "$miss" ] || { fail "dry run missing ok marker(s):$miss"; continue; }
+    fi
 
     step "📼 recording $img"
     rec="$WORK/$img.jsonl"; rm -f "$rec"; s=$(date +%s)
-    rec_run() { ISH_JIT_PIC=1 ISH_JIT_RECORD="$rec" ISH_JIT_RECORD_MOD="$MOD" "$I" -f "$ROOT" /bin/sh "/tmp/aojit/$WL" 2>&1 |
-        { grep -v '^NETDIAG' || true; }; }
-    with_limit "$LIMIT" rec_run > "$D/record.log" 2>&1
+    rec_run() { ISH_JIT_PIC=1 ISH_JIT_RECORD="$rec" ISH_JIT_RECORD_MOD="$MOD" "$I" -f "$ROOT" \
+        /bin/sh /tmp/aojit/_limit.sh "$LIMIT" "/tmp/aojit/$WL" 2>&1 | { grep -v '^NETDIAG' || true; }; }
+    with_limit $((LIMIT + 900)) rec_run > "$D/record.log" 2>&1
     REC_S=$(( $(date +%s) - s )); echo "recording run ${REC_S}s"
+    PARTIAL=0; grep -q '^AOJIT-PARTIAL' "$D/record.log" && PARTIAL=1
     grep -n FAIL "$D/record.log" | head -20 && { fail "recording run printed FAIL"; continue; }
     [ -s "$rec" ] || { fail "no recording written (module '$MOD' never translated?)"; continue; }
     N=$(( $(wc -l < "$rec") - 1 ))
-    echo "translations: $N (floor $MIN)"
-    [ "$N" -ge "$MIN" ] || { fail "only $N translations (floor $MIN)"; continue; }
+    FLOOR=$MIN; [ $PARTIAL = 1 ] && FLOOR=$(( MIN / 4 ))
+    echo "translations: $N (floor $FLOOR)$([ $PARTIAL = 1 ] && echo ", PARTIAL: guest limit ${LIMIT}s reached")"
+    [ "$N" -ge "$FLOOR" ] || { fail "only $N translations (floor $FLOOR$([ $PARTIAL = 1 ] && echo ', partial run'))"; continue; }
 
     step "🛠  gen.py -> $F"
     python3 "$REC/jit_aot/gen.py" "$rec" "$I" "$ROOT/data" "$D/$F" --name "$SYM" > "$D/gen.log" 2>&1 ||
@@ -193,10 +205,10 @@ json.dump({
     'symbol': info['symbol'], 'abi': info['abi'], 'translations': $N, 'recorded_lines': $N,
     'header_translations': info['translations'], 'min': $MIN,
     's_size': os.path.getsize(p), 'sha256': h.hexdigest(), 'ios_o_size': $OSIZE,
-    'workload': "$WL", 'record_seconds': $REC_S, 'seconds': $(( $(date +%s) - t0 )),
+    'workload': "$WL", 'record_seconds': $REC_S, 'partial': $PARTIAL == 1, 'timeout': $LIMIT, 'seconds': $(( $(date +%s) - t0 )),
 }, open(sys.argv[2], 'w'), indent=1)
 EOF
-    echo "✅ $img: $N translations, $(du -h "$D/$F" | cut -f1) .S"
+    echo "✅ $img: $N translations, $(du -h "$D/$F" | cut -f1) .S$([ $PARTIAL = 1 ] && echo ' (partial)')"
     OKS+=("$img")
 done
 

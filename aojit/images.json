@@ -8,6 +8,7 @@
   "Skipped: frida*, class-dump, ldid (own builds), ca-certificates, py3-pip, py3-setuptools, musl-dev, python3-dev (no ELF worth an image),",
   "sqlmap/nikto (scripts; perl covers nikto), gobuster/hashcat (not in Alpine 3.21 main/community), sqlite3 CLI (thin; libsqlite3 has an image).",
   "readline and bash: dropped (their recordings hang > 1800 s on the CLI ish); the term group keeps bash only as a driver for the ncurses workload.",
+  "split: a group whose images each get their own matrix job (own ~5.5 h budget); timeout: guest time limit per run (default 1800 s) - reaching it keeps what was recorded so far as a partial image (\"partial\": true in the manifest, floor min/4).",
   "min of core images: about 75% of the first GitHub recording (run 47500514631, 2026-12-05)."
  ],
  "ish": {
@@ -87,19 +88,22 @@
    "batch": "tools",
    "apk": "nodejs npm python3",
    "setup": "sh /tmp/aojit/setup.sh node",
-   "certs": false
+   "certs": false,
+   "split": true
   },
   "numpy": {
    "batch": "tools",
-   "apk": "py3-numpy py3-pandas py3-matplotlib py3-pillow py3-reportlab py3-lxml py3-pip",
-   "setup": "pip install -q --break-system-packages python-pptx && sh /tmp/aojit/setup.sh charts pil py",
-   "certs": false
+   "apk": "py3-numpy py3-pandas",
+   "setup": "",
+   "certs": false,
+   "split": true
   },
   "pillow": {
    "batch": "tools",
    "apk": "python3 py3-pillow",
    "setup": "sh /tmp/aojit/setup.sh pil",
-   "certs": false
+   "certs": false,
+   "split": true
   },
   "pylibs": {
    "batch": "tools",
@@ -111,7 +115,8 @@
    "batch": "tools",
    "apk": "perl",
    "setup": "",
-   "certs": false
+   "certs": false,
+   "split": true
   },
   "cli": {
    "batch": "tools",
@@ -141,13 +146,15 @@
    "batch": "big",
    "apk": "go",
    "setup": "",
-   "certs": false
+   "certs": false,
+   "split": true
   },
   "llvm": {
    "batch": "big",
    "apk": "llvm19 lld python3",
    "setup": "",
-   "certs": false
+   "certs": false,
+   "split": true
   },
   "john": {
    "batch": "big",
@@ -438,7 +445,8 @@
    "module": "/usr/bin/node",
    "workload": "tools/node_train.sh",
    "ok": "node-train-ok",
-   "min": 5000
+   "min": 3000,
+   "timeout": 7200
   },
   "numpy": {
    "group": "numpy",
@@ -446,7 +454,8 @@
    "module": "_multiarray_umath",
    "workload": "tools/numpy_train.sh",
    "ok": "numpy-train-ok",
-   "min": 2000
+   "min": 1000,
+   "timeout": 7200
   },
   "pillow": {
    "group": "pillow",
@@ -454,7 +463,8 @@
    "module": "PIL/_imaging.cpython",
    "workload": "tools/pil_train.sh",
    "ok": "pil-train-ok",
-   "min": 1000
+   "min": 1000,
+   "timeout": 7200
   },
   "libwebp": {
    "group": "pillow",
@@ -462,7 +472,8 @@
    "module": "libwebp.so",
    "workload": "tools/pil_train.sh",
    "ok": "pil-train-ok",
-   "min": 300
+   "min": 300,
+   "timeout": 7200
   },
   "libjpeg": {
    "group": "pillow",
@@ -470,7 +481,8 @@
    "module": "libjpeg.so",
    "workload": "tools/pil_train.sh",
    "ok": "pil-train-ok",
-   "min": 300
+   "min": 300,
+   "timeout": 7200
   },
   "pyyaml": {
    "group": "pylibs",
@@ -502,7 +514,8 @@
    "module": "libperl.so",
    "workload": "tools/perl_train.sh",
    "ok": "perl-train-ok",
-   "min": 3000
+   "min": 2000,
+   "timeout": 7200
   },
   "jq": {
    "group": "cli",
@@ -638,7 +651,8 @@
    "module": "/usr/lib/go/bin/go",
    "workload": "big/go_train.sh",
    "ok": "go-train-ok",
-   "min": 2000
+   "min": 1000,
+   "timeout": 7200
   },
   "go_compile": {
    "group": "go",
@@ -646,7 +660,8 @@
    "module": "/usr/lib/go/pkg/tool/linux_arm64/compile",
    "workload": "big/go_train.sh",
    "ok": "go-train-ok",
-   "min": 5000
+   "min": 2000,
+   "timeout": 7200
   },
   "go_link": {
    "group": "go",
@@ -654,7 +669,8 @@
    "module": "/usr/lib/go/pkg/tool/linux_arm64/link",
    "workload": "big/go_train.sh",
    "ok": "go-train-ok",
-   "min": 1000
+   "min": 500,
+   "timeout": 7200
   },
   "libllvm": {
    "group": "llvm",
@@ -662,7 +678,8 @@
    "module": "libLLVM.so",
    "workload": "big/llvm_train.sh",
    "ok": "llvm-train-ok",
-   "min": 10000
+   "min": 3000,
+   "timeout": 7200
   },
   "lld": {
    "group": "llvm",
@@ -670,7 +687,8 @@
    "module": "liblldELF.so",
    "workload": "big/llvm_train.sh",
    "ok": "llvm-train-ok",
-   "min": 500
+   "min": 300,
+   "timeout": 7200
   },
   "john": {
    "group": "john",

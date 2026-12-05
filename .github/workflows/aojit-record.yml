@@ -96,7 +96,7 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    name: record ${{ matrix.group }}
+    name: record ${{ matrix.job }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -115,7 +115,7 @@ jobs:
         env:
           REC: recorder
           BASE: recorder/rootfs
-          OUT: out/${{ matrix.group }}
+          OUT: out/${{ matrix.job }}
           WORK: work
         run: bash aojit/scripts/record_group.sh "${{ matrix.group }}" ${{ matrix.images }}
       - name: Summary
@@ -127,7 +127,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: aojit-${{ matrix.group }}
+          name: aojit-${{ matrix.job }}
           path: out/
           retention-days: 7
           compression-level: 6
