@@ -667,8 +667,8 @@
    "group": "go",
    "pkg": "go",
    "module": "/usr/lib/go/pkg/tool/linux_arm64/link",
-   "workload": "big/go_train.sh",
-   "ok": "go-train-ok",
+   "workload": "big/go_link_train.sh",
+   "ok": "go-link-train-ok",
    "min": 500,
    "timeout": 7200
   },
@@ -683,10 +683,10 @@
   },
   "lld": {
    "group": "llvm",
-   "pkg": "lld",
-   "module": "/usr/bin/lld",
-   "workload": "big/llvm_train.sh",
-   "ok": "llvm-train-ok",
+   "pkg": "lld-libs",
+   "module": "liblldELF.so",
+   "workload": "big/lld_train.sh",
+   "ok": "lld-train-ok",
    "min": 300,
    "timeout": 7200
   },
