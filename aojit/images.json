@@ -569,8 +569,8 @@
    "group": "netsec",
    "pkg": "nmap-ncat",
    "module": "/usr/bin/ncat",
-   "workload": "tools/nc_train.sh",
-   "ok": "nc-train-ok",
+   "workload": "tools/ncat_train.sh",
+   "ok": "ncat-train-ok",
    "min": 100
   },
   "libpcap": {
@@ -584,7 +584,7 @@
   "tcpdump": {
    "group": "netsec",
    "pkg": "tcpdump",
-   "module": "/usr/sbin/tcpdump",
+   "module": "bin/tcpdump",
    "workload": "tools/pcap_train.sh",
    "ok": "pcap-train-ok",
    "min": 300

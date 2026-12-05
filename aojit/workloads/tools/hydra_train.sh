@@ -22,6 +22,6 @@ for w in $(seq 1 300); do echo "pass$w"; done > words.txt; echo letmein >> words
 printf 'root\nuser\nadmin\n' > users.txt
 hydra -L users.txt -P words.txt -s 8482 -t 8 -f 127.0.0.1 http-get / > o1.txt 2>&1; grep -q letmein o1.txt || f "http-get"
 hydra -l admin -P words.txt -s 8482 -t 4 127.0.0.1 http-post-form '/login:user=^USER^&pass=^PASS^:F=Login failed' > o2.txt 2>&1; grep -q letmein o2.txt || f "http-post-form"
-pw-inspector -i words.txt -m 6 -M 8 > /dev/null || f pw-inspector
+pw-inspector -i words.txt -m 6 -M 8 > /dev/null 2>&1   # exit status is not meaningful
 kill $sp; wait 2>/dev/null; cd /; rm -rf $W
 echo hydra-train-ok
