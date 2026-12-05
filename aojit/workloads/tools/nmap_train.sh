@@ -14,7 +14,7 @@ while True:
     except OSError: pass
     c.close()" 2>/dev/null & p2=$!
 sleep 3
-nmap -sT -Pn -p 1-2000 127.0.0.1 > o1.txt || f "connect scan"
+nmap -sT -Pn -p 1-2200 127.0.0.1 > o1.txt || f "connect scan"
 grep -q '2121/tcp *open' o1.txt || f "connect scan result"
 nmap -sT -Pn -p 8481,2121,9 -T4 127.0.0.1 > o2.txt || f "port list"; grep -q '8481/tcp *open' o2.txt || f "port list result"
 nmap -sT -Pn -p 8481 --script http-title,http-headers 127.0.0.1 > o3.txt 2>&1 || echo "WARN nmap: nse http (unchecked)"
