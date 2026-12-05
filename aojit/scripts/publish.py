@@ -42,7 +42,7 @@ def sha256(path):
 
 
 def main():
-    art, work = sys.argv[1], sys.argv[2]
+    art, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     os.makedirs(work, exist_ok=True)
     new, failed = {}, {}
     for st in glob.glob(os.path.join(art, '**', 'stats.json'), recursive=True):
