@@ -9,7 +9,8 @@
   "sqlmap/nikto (scripts; perl covers nikto), gobuster/hashcat (not in Alpine 3.21 main/community), sqlite3 CLI (thin; libsqlite3 has an image).",
   "readline and bash: recorded again (user, 2026-12-05 22:04 +08). Before (old kernel 0fd17a13) their recordings hung > 1800 s on the CLI ish and they were dropped; now a 2400 s guest limit keeps a partial image (>= min/4) if a run still hangs.",
   "split: a group whose images each get their own matrix job (own ~5.5 h budget); timeout: guest time limit per run (default 1800 s) - reaching it keeps what was recorded so far as a partial image (\"partial\": true in the manifest, floor min/4).",
-  "min of core images: about 75% of the first GitHub recording (run 47500514631, 2026-12-05)."
+  "min of core images: about 75% of the first GitHub recording (run 47500514631, 2026-12-05).",
+  "go and go_link: dropped from the plan (user, 2026-12-06 06:40 +08) after both failed under recording on ish c5c264da (go_link: illegal instruction loop in the go command; go: guest limit). go_compile stays; workloads/big/go_link_train.sh is kept but unused."
  ],
  "ish": {
   "repo": "https://github.com/OpenMinis/ish-arm64.git",
@@ -666,15 +667,6 @@
    "ok": "r2-train-ok",
    "min": 200
   },
-  "go": {
-   "group": "go",
-   "pkg": "go",
-   "module": "/usr/lib/go/bin/go",
-   "workload": "big/go_train.sh",
-   "ok": "go-train-ok",
-   "min": 1000,
-   "timeout": 7200
-  },
   "go_compile": {
    "group": "go",
    "pkg": "go",
@@ -682,15 +674,6 @@
    "workload": "big/go_train.sh",
    "ok": "go-train-ok",
    "min": 2000,
-   "timeout": 7200
-  },
-  "go_link": {
-   "group": "go",
-   "pkg": "go",
-   "module": "/usr/lib/go/pkg/tool/linux_arm64/link",
-   "workload": "big/go_link_train.sh",
-   "ok": "go-link-train-ok",
-   "min": 500,
    "timeout": 7200
   },
   "libllvm": {
