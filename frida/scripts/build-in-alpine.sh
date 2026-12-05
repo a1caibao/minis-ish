@@ -41,9 +41,15 @@ echo "build machine: $BUILD_MACHINE"
 [ "$BUILD_MACHINE" = linux-arm64-musl ]
 
 # GCC 14（Alpine 3.21）把若干旧警告升级为错误；Vala 生成的 C 代码和 2023 年的
-# Frida 源码会触发，降级回警告即可。
-export CC="gcc -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=return-mismatch"
-export CXX="g++"
+# Frida 源码会触发，降级回警告即可。releng/setup-env.sh 只取 CC 的第一个词，
+# 所以用包装脚本传入这些选项。
+cat > /usr/local/bin/frida-gcc <<'WRAP'
+#!/bin/sh
+exec /usr/bin/gcc -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=return-mismatch "$@"
+WRAP
+chmod +x /usr/local/bin/frida-gcc
+export CC=/usr/local/bin/frida-gcc
+export CXX=g++
 
 PY=/usr/bin/python3
 PYVER=$($PY -c 'import sys; print("%d.%d" % sys.version_info[:2])')
