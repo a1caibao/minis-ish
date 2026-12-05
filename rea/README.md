@@ -85,9 +85,9 @@ sh install.sh --bundle rea-ish-7.0.0-ish.1-alpine3.21-aarch64.tar.zst
 
 ## 限制
 
-- **尚未在真机 Minis / iSH 上测试**，只在 Alpine 3.21 aarch64 chroot 和 CI 容器中通过：doctor 健康；stdio MCP 18 个核心调用；HTTP MCP 141 个工具（含 Frida 150 个）；frida-shim 对 mock 7/7。
+- **尚未在真机 Minis / iSH 上测试**，只在 Alpine 3.21 aarch64 chroot 和 CI 容器中通过：doctor 健康；stdio MCP 18 个核心调用；HTTP MCP 141 个工具（含 Frida 150 个）；frida-shim 对 mock 7/7，真实 Frida 16.1.4 客户端导入 2/2。
 - radare2 找不到某些**直接调用者**（callers / 交叉引用不如 IDA、Ghidra 完整），伪代码质量为 `pdc` 水平。
-- Frida 只对 mock（`overlay/ish/tests/fake_frida`）测过，未连接真实 frida-server。客户端 16.1.4 必须配合 frida-server 16.1.4。
+- Frida：shim 的设备、进程、会话、脚本流程只对 mock（`overlay/ish/tests/fake_frida`）测过；CI 中真实的 Frida 16.1.4 Python 客户端能通过 shim 加载并枚举本机设备，但**从未连接真实 frida-server**。客户端 16.1.4 必须配合 frida-server 16.1.4。
 - iSH 中没有 ptrace，**调试器（gdb、rizin 调试）不可用**；ish 是模拟器，大二进制的分析会很慢，必要时调大 `REA_ISH_R2_TIMEOUT_MS`。
 
 ## 构建
