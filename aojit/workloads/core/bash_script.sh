@@ -1,6 +1,6 @@
 #!/bin/bash
 # bash scripting paths agents' scripts take: arrays, associative arrays, [[ ]], =~, parameter expansion,
-# functions, subshells, process substitution, here-docs, read loops, printf, traps, set -euo pipefail.
+# functions, subshells, process substitution (when the kernel has /dev/fd), here-docs, read loops, printf, traps, set -euo pipefail.
 set -euo pipefail
 shopt -s extglob nullglob
 declare -A count=()
@@ -24,9 +24,19 @@ for i in {1..200}; do printf '%05d,%s,%d\n' "$i" "user$((i % 17))" $((i * 37 % 1
 declare -A total=()
 while IFS=, read -r id user score; do total[$user]=$(( ${total[$user]:-0} + 10#$score )); done < "$tmp/data.csv"
 for k in "${!total[@]}"; do echo "$k ${total[$k]}"; done | sort -k2 -n | tail -2
-mapfile -t lines < <(grep -E 'user1[0-6]' "$tmp/data.csv")
+# Process substitution <(...) needs /dev/fd/N to reopen a pipe. ish has no /dev/fd and its /proc/self/fd/N
+# links are plain symlinks (a pipe reads "unknown:[ino]"), so opening /dev/fd/63 fails with ENOENT and,
+# under set -e, ended this script at the mapfile below. Probe it in a subshell; without it take the same
+# paths (mapfile, diff, here-strings) through temp files and a here-string instead.
+if ( read -r probe < <(echo y) && [[ $probe == y ]] ) 2> /dev/null; then
+    mapfile -t lines < <(grep -E 'user1[0-6]' "$tmp/data.csv")
+    diff <(sort "$tmp/data.csv") <(sort -r "$tmp/data.csv" | sort) > /dev/null && echo "procsub ok"
+else
+    mapfile -t lines <<< "$(grep -E 'user1[0-6]' "$tmp/data.csv")"
+    sort "$tmp/data.csv" > "$tmp/a"; sort -r "$tmp/data.csv" | sort > "$tmp/b"
+    diff "$tmp/a" "$tmp/b" > /dev/null && echo "procsub unavailable (no /dev/fd), temp files ok"
+fi
 echo "mapfile ${#lines[@]}"
-diff <(sort "$tmp/data.csv") <(sort -r "$tmp/data.csv" | sort) > /dev/null && echo "procsub ok"
 cat <<-HEREDOC > "$tmp/h.txt"
 	user: ${USER:-root}
 	date: $(date +%Y)
