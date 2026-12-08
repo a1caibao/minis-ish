@@ -54,16 +54,19 @@ find build -maxdepth 4 -name '*frida*' -type d | head -30
 
 EXT=$(find build -name '_frida*.so' | head -1 || true)
 if [ -z "$EXT" ]; then echo "no _frida.so produced"; find build -name '*.so' | head -30; exit 1; fi
-ls -la "$EXT"
-file "$EXT"
-readelf -d "$EXT" | grep -E 'NEEDED|SONAME' || true
+EXT_ABS=$(cd "$(dirname "$EXT")" && pwd)/$(basename "$EXT")
+ls -la "$EXT_ABS"
+file "$EXT_ABS"
+readelf -d "$EXT_ABS" | grep -E 'NEEDED|SONAME' || true
+strip --strip-unneeded "$EXT_ABS" || true
+ls -la "$EXT_ABS"
 
 PY=/usr/bin/python3
 PYDIR=$(ls -d subprojects/frida-python 2>/dev/null || true)
 [ -n "$PYDIR" ] || PYDIR=frida-python
 cd "$PYDIR"
 rm -rf build dist *.egg-info
-FRIDA_VERSION="$FRIDA_VERSION" FRIDA_EXTENSION="/w/src/frida/$EXT" \
+FRIDA_VERSION="$FRIDA_VERSION" FRIDA_EXTENSION="$EXT_ABS" \
     $PY -m pip wheel --no-build-isolation --no-deps --no-cache-dir -w "$WHEELS" . \
     2>&1 | tee "$OUT/logs/frida-python-wheel.log"
 cd /src/frida
