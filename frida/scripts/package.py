@@ -20,7 +20,9 @@ set -eu
 V="{V}"; T="{T}"
 cd "$(dirname "$0")"
 python3 -c 'import sys; assert sys.version_info[:2]==(3,12), "need CPython 3.12"' || exit 1
-python3 -m pip install --no-index --find-links wheels "frida==$V" "frida-tools==$T"
+python3 -m pip install --no-index --no-deps --find-links wheels "frida==$V"
+python3 -m pip install --no-index --no-deps --find-links wheels "frida-tools==$T"
+python3 -m pip install --no-index --find-links wheels colorama prompt-toolkit pygments websockets
 python3 - <<'PY'
 import frida, shutil
 print("frida", frida.__version__)
