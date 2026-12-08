@@ -63,7 +63,7 @@ import base64, hashlib, os, shutil, zipfile
 
 V = os.environ["FRIDA_VERSION"]
 SO = os.environ["FRIDA_EXT"]
-PKG = "/src/frida/subprojects/frida-python/frida"
+PKG = os.path.dirname(SO)  # 17.x 的 __init__.py 等是构建期生成的，和 .so 同目录
 OUT = "/w/frida-out/wheels"
 STAGE = "/tmp/stage"
 
@@ -72,7 +72,9 @@ dst = os.path.join(STAGE, "frida")
 os.makedirs(dst)
 for n in sorted(os.listdir(PKG)):
     p = os.path.join(PKG, n)
-    if n.endswith(".py") or n in ("py.typed", "_frida.pyi"):
+    if not os.path.isfile(p):
+        continue
+    if n.endswith((".py", ".pyi")) or n == "py.typed":
         shutil.copy2(p, dst)
 shutil.copy2(SO, os.path.join(dst, "_frida.abi3.so"))
 
