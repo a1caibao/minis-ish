@@ -115,7 +115,7 @@ python3 -m pip wheel --no-build-isolation --no-deps --no-cache-dir -w "$WHEELS" 
 
 python3 -m pip download --no-deps --only-binary=:all: --dest "$WHEELS" \
     "colorama<1.0.0,>=0.2.7" "prompt-toolkit<4.0.0,>=2.0.0" "pygments<3.0.0,>=2.0.2" \
-    "websockets<14.0.0,>=13.0.0" "typing_extensions" 2>&1 | tail -5 || true
+    "websockets<14.0.0,>=13.0.0" "typing_extensions" "wcwidth" 2>&1 | tail -5 || true
 
 ls -la "$WHEELS"
 echo "BUILD_OK"
