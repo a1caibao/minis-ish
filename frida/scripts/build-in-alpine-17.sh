@@ -20,6 +20,9 @@ apk add --no-cache \
     nodejs npm pkgconf binutils xz bzip2 tar unzip zip \
     meson ninja vala glib-dev libffi-dev zlib-dev openssl-dev
 
+apk add --no-cache py3-meson-python 2>/dev/null || python3 -m pip install --no-cache-dir --break-system-packages meson-python
+python3 -c 'import mesonpy; print("mesonpy ok")'
+
 python3 --version
 gcc --version | head -1
 meson --version
